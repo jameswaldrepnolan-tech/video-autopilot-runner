@@ -1,0 +1,94 @@
+name: Scheduled Runner
+
+on:
+  schedule:
+    - cron: "15 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: cloud-runner
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout private workspace
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/viral-video-engine-private
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg > /dev/null 2>&1
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip > /dev/null 2>&1
+          pip install playwright yt-dlp gdown faster-whisper google-api-python-client google-auth-oauthlib requests python-dotenv numpy opencv-python-headless > /dev/null 2>&1
+          playwright install chromium > /dev/null 2>&1
+
+      - name: Restore encrypted runtime state
+        working-directory: work
+        env:
+          CR_STATE_B64: ${{ secrets.CR_STATE_B64 }}
+          TT_STATE_B64: ${{ secrets.TT_STATE_B64 }}
+          IG_STATE_B64: ${{ secrets.IG_STATE_B64 }}
+          YT_CLIENT_SECRET_B64: ${{ secrets.YT_CLIENT_SECRET_B64 }}
+          YT_TOKEN_B64: ${{ secrets.YT_TOKEN_B64 }}
+          YT_DAILYFINDS_B64: ${{ secrets.YT_DAILYFINDS_B64 }}
+          YT_SCENEVAULT_B64: ${{ secrets.YT_SCENEVAULT_B64 }}
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          python agents/cloud_session_sync.py --restore > /tmp/restore.log 2>&1
+          echo "Secrets restored OK"
+
+      - name: Execute pipeline
+        working-directory: work
+        run: |
+          export PYTHONPATH="$PWD"
+          set -e
+          for spec in \
+            "step_01:agents/campaign_hunter.py" \
+            "step_02:agents/scout_agent.py" \
+            "step_03:pipeline/cloud_girl_clean_cutter.py" \
+            "step_04:pipeline/allin_show_v1.py" \
+            "step_05:pipeline/viral_story_cutter.py" \
+            "step_06:pipeline/quality_gate.py --apply" \
+            "step_07:agents/auditor_agent.py" \
+            "step_08:pipeline/validate_queue.py" \
+            "step_09:agents/team_orchestrator.py --publish-only --max-publish 6 --skip-deliver --allow-pending-cr" \
+            "step_10:agents/cr_auto_submitter.py"
+          do
+            label="${spec%%:*}"
+            cmd="${spec#*:}"
+            if python $cmd > /tmp/step.log 2>&1; then
+              echo "${label}: OK"
+            else
+              rc=$?
+              echo "${label}: FAILED (exit ${rc})"
+              exit $rc
+            fi
+          done
+
+      - name: Sync state back to private repo
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add campaigns_queue.json published_posts.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json cr_campaign_cooldowns.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
+            git push > /tmp/git.log 2>&1
+            echo "State synced"
+          else
+            echo "No state changes"
+          fi
