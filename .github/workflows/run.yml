@@ -87,6 +87,7 @@ jobs:
           json.dump(data, open(path, "w"), indent=2)
           PY
           }
+          FAIL_RC=0
           for spec in \
             "step_01:agents/campaign_hunter.py" \
             "step_02:agents/scout_agent.py" \
@@ -113,9 +114,15 @@ jobs:
               append_cp "$label" "failed" "$rc"
               echo "--- Redacted failure tail (last 15 lines) ---"
               tail -n 15 /tmp/step.log | sed -E 's/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*SECRET[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*KEY[A-Za-z0-9_]*=[^ ]+)/[REDACTED]/g' || true
-              exit $rc
+              FAIL_RC=$rc
+              if [ "$label" != "step_10" ] && [ "$label" != "step_11" ] && [ "$label" != "step_12" ]; then
+                exit $rc
+              fi
             fi
           done
+          if [ "$FAIL_RC" -ne 0 ]; then
+            exit $FAIL_RC
+          fi
 
       - name: Upload pipeline checkpoint
         if: always()
@@ -132,7 +139,7 @@ jobs:
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
+          git add TEAM_STATUS.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
