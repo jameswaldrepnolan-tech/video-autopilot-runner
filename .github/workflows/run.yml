@@ -60,6 +60,9 @@ jobs:
           CR_STATE_B64: ${{ secrets.CR_STATE_B64 }}
           TT_STATE_B64: ${{ secrets.TT_STATE_B64 }}
           IG_STATE_B64: ${{ secrets.IG_STATE_B64 }}
+          IG_CLIPB_STATE_B64: ${{ secrets.IG_CLIPB_STATE_B64 }}
+          IG_DAILYFINDS_STATE_B64: ${{ secrets.IG_DAILYFINDS_STATE_B64 }}
+          TT_DAILYFINDS_STATE_B64: ${{ secrets.TT_DAILYFINDS_STATE_B64 }}
           YT_CLIENT_SECRET_B64: ${{ secrets.YT_CLIENT_SECRET_B64 }}
           YT_TOKEN_B64: ${{ secrets.YT_TOKEN_B64 }}
           YT_DAILYFINDS_B64: ${{ secrets.YT_DAILYFINDS_B64 }}
@@ -80,7 +83,7 @@ jobs:
           import json, sys, datetime
           path, label, status, rc = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
           data = json.load(open(path))
-          data["steps"].append({"step": label, "status": status, "exit_code": rc, "ts": datetime.datetime.utcnow().isoformat() + "Z"})
+          data["steps"].append({"step": label, "status": status, "exit_code": rc, "ts": datetime.datetime.now(datetime.timezone.utc).isoformat()})
           json.dump(data, open(path, "w"), indent=2)
           PY
           }
@@ -88,13 +91,16 @@ jobs:
             "step_01:agents/campaign_hunter.py" \
             "step_02:agents/scout_agent.py" \
             "step_03:pipeline/cloud_girl_clean_cutter.py" \
-            "step_04:pipeline/allin_show_v1.py" \
-            "step_05:pipeline/viral_story_cutter.py" \
-            "step_06:pipeline/quality_gate.py --apply" \
-            "step_07:agents/auditor_agent.py" \
-            "step_08:pipeline/validate_queue.py" \
-            "step_09:agents/team_orchestrator.py --publish-only --max-publish 6 --skip-deliver --allow-pending-cr" \
-            "step_10:agents/cr_auto_submitter.py"
+            "step_04:pipeline/ready_ad_packager.py" \
+            "step_05:pipeline/allin_show_v1.py --max-clips 3 --max-seconds 120" \
+            "step_06:pipeline/viral_story_cutter.py --max-seconds 150" \
+            "step_07:pipeline/quality_gate.py --apply" \
+            "step_08:agents/auditor_agent.py" \
+            "step_09:pipeline/validate_queue.py" \
+            "step_10:agents/team_orchestrator.py --publish-only --max-publish 6 --skip-deliver --allow-pending-cr" \
+            "step_11:agents/cr_auto_submitter.py" \
+            "step_12:agents/cr_earnings_sync.py --force" \
+            "step_13:agents/analytics_agent.py"
           do
             label="${spec%%:*}"
             cmd="${spec#*:}"
@@ -126,7 +132,7 @@ jobs:
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add campaigns_queue.json published_posts.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json cr_campaign_cooldowns.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
+          git add campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
             git push > /tmp/git.log 2>&1
