@@ -1,0 +1,14 @@
+name: Keep MemoryRevive Warm (Public Runner, $0)
+
+on:
+  schedule:
+    - cron: '*/14 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping MemoryRevive Health
+        run: curl -fsS --max-time 45 https://memory-revive.onrender.com/api/health > /dev/null && echo "MemoryRevive warm: OK"
