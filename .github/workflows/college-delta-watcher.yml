@@ -1,0 +1,84 @@
+name: College Cloud 0-Token Delta Watcher (Public Runner)
+
+on:
+  schedule:
+    - cron: '*/30 11-23 * * *'
+    - cron: '0 0-3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run dry-run check without sending Telegram or email'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: college-delta-watcher
+  cancel-in-progress: false
+
+jobs:
+  delta-watcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private college workspace
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/commonapp-optimizer-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (silent)
+        working-directory: work
+        run: |
+          if [ -f package-lock.json ]; then npm ci --omit=dev > /dev/null 2>&1; else npm install --omit=dev > /dev/null 2>&1; fi
+
+      - name: Restore encrypted state
+        working-directory: work
+        env:
+          ICLOUD_IMAP_JSON_B64: ${{ secrets.ICLOUD_IMAP_JSON_B64 }}
+          COLLEGE_STORE_GZ_B64_1: ${{ secrets.COLLEGE_STORE_GZ_B64_1 }}
+          COLLEGE_STORE_GZ_B64_2: ${{ secrets.COLLEGE_STORE_GZ_B64_2 }}
+        run: |
+          if [ -z "$ICLOUD_IMAP_JSON_B64" ] || [ -z "$COLLEGE_STORE_GZ_B64_1" ] || [ -z "$COLLEGE_STORE_GZ_B64_2" ]; then
+            echo "Required secrets missing"
+            exit 1
+          fi
+          mkdir -p data/private
+          printf '%s' "$ICLOUD_IMAP_JSON_B64" | base64 -d > data/private/icloud-imap.json
+          printf '%s%s' "$COLLEGE_STORE_GZ_B64_1" "$COLLEGE_STORE_GZ_B64_2" | base64 -d | gunzip > data/private/store.json
+          echo "Encrypted state restored OK"
+
+      - name: Restore previous watcher snapshot
+        uses: actions/cache/restore@v4
+        with:
+          path: work/data/private/watcher-state.json
+          key: college-watcher-state-${{ github.run_id }}
+          restore-keys: |
+            college-watcher-state-
+
+      - name: Run 0-Token Delta Watcher (silent logs)
+        working-directory: work
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          if node scripts/cloud-delta-watcher.mjs $DRY_RUN_FLAG > /tmp/delta.log 2>&1; then
+            echo "Delta watcher: OK"
+          else
+            rc=$?
+            echo "Delta watcher: FAILED (exit ${rc})"
+            exit $rc
+          fi
+
+      - name: Persist updated watcher snapshot
+        if: always() && hashFiles('work/data/private/watcher-state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: work/data/private/watcher-state.json
+          key: college-watcher-state-${{ github.run_id }}

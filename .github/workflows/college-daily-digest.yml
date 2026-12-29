@@ -1,0 +1,66 @@
+name: College Daily Skim & Approve Digest (Public Runner)
+
+on:
+  schedule:
+    - cron: '0 12 * * *' # 7:00 AM EST
+  workflow_dispatch:
+    inputs:
+      revised:
+        description: 'Send as Revised Update Email'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: college-daily-digest
+  cancel-in-progress: false
+
+jobs:
+  college-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private college workspace
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/commonapp-optimizer-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (silent)
+        working-directory: work
+        run: |
+          if [ -f package-lock.json ]; then npm ci --omit=dev > /dev/null 2>&1; else npm install --omit=dev > /dev/null 2>&1; fi
+
+      - name: Restore encrypted state
+        working-directory: work
+        env:
+          ICLOUD_IMAP_JSON_B64: ${{ secrets.ICLOUD_IMAP_JSON_B64 }}
+          COLLEGE_STORE_GZ_B64_1: ${{ secrets.COLLEGE_STORE_GZ_B64_1 }}
+          COLLEGE_STORE_GZ_B64_2: ${{ secrets.COLLEGE_STORE_GZ_B64_2 }}
+        run: |
+          if [ -z "$ICLOUD_IMAP_JSON_B64" ] || [ -z "$COLLEGE_STORE_GZ_B64_1" ] || [ -z "$COLLEGE_STORE_GZ_B64_2" ]; then
+            echo "Required secrets missing"
+            exit 1
+          fi
+          mkdir -p data/private
+          printf '%s' "$ICLOUD_IMAP_JSON_B64" | base64 -d > data/private/icloud-imap.json
+          printf '%s%s' "$COLLEGE_STORE_GZ_B64_1" "$COLLEGE_STORE_GZ_B64_2" | base64 -d | gunzip > data/private/store.json
+          echo "Encrypted state restored OK"
+
+      - name: Generate and Send Digest (silent logs)
+        working-directory: work
+        env:
+          REVISED_DIGEST: ${{ inputs.revised && '1' || '0' }}
+        run: |
+          if node scripts/college-autopilot-digest.mjs --scheduled > /tmp/digest.log 2>&1; then
+            echo "College digest: OK"
+          else
+            rc=$?
+            echo "College digest: FAILED (exit ${rc})"
+            exit $rc
+          fi

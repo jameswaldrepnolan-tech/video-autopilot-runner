@@ -1,0 +1,48 @@
+name: RichScan Rescue Autopilot (Public Runner)
+
+on:
+  schedule:
+    - cron: '0 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      discover:
+        description: 'Run automated prospect discovery'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: richscan-autopilot
+  cancel-in-progress: false
+
+jobs:
+  autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private RichScan workspace
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/richscan
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Health Audit & Dry-Run Autopilot (silent logs)
+        working-directory: work
+        run: |
+          if node scripts/audit-system-health.js --full > /tmp/audit.log 2>&1; then
+            echo "RichScan health audit: OK"
+          else
+            rc=$?
+            echo "RichScan health audit: FAILED (exit ${rc})"
+            exit $rc
+          fi
+          if [ "${{ github.event.inputs.discover }}" = "true" ]; then
+            node scripts/autopilot.js --dry-run --discover > /tmp/autopilot.log 2>&1
+          else
+            node scripts/autopilot.js --dry-run > /tmp/autopilot.log 2>&1
+          fi
+          echo "RichScan autopilot dry-run: OK"
