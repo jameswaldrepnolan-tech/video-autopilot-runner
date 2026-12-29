@@ -49,7 +49,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip > /dev/null 2>&1
-          pip install playwright yt-dlp gdown faster-whisper google-api-python-client google-auth-oauthlib requests python-dotenv numpy opencv-python-headless > /dev/null 2>&1
+          pip install playwright yt-dlp gdown faster-whisper google-api-python-client google-auth-oauthlib requests python-dotenv numpy opencv-python-headless pillow edge-tts > /dev/null 2>&1
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
             playwright install chromium > /dev/null 2>&1
           fi
@@ -135,7 +135,8 @@ jobs:
           git add campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
-            git push > /tmp/git.log 2>&1
+            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
+            git push >> /tmp/git.log 2>&1
             echo "State synced"
           else
             echo "No state changes"
