@@ -32,6 +32,9 @@ jobs:
 
       - name: Run Health Audit & Dry-Run Autopilot (silent logs)
         working-directory: work
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if node scripts/audit-system-health.js --full > /tmp/audit.log 2>&1; then
             echo "RichScan health audit: OK"
