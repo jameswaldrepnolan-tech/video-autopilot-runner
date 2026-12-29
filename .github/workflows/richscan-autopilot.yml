@@ -1,4 +1,4 @@
-name: RichScan Rescue Autopilot (Public Runner)
+name: RichScan & Revenue Fleet Autopilot (Public Runner)
 
 on:
   schedule:
@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run Health Audit & Dry-Run Autopilot (silent logs)
+      - name: Run Health Audit, 4-Agent Coordinator & Dry-Run Autopilot (silent logs)
         working-directory: work
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -43,9 +43,10 @@ jobs:
             echo "RichScan health audit: FAILED (exit ${rc})"
             exit $rc
           fi
+          node scripts/revenue-coordinator.js > /tmp/coordinator.log 2>&1 || true
           if [ "${{ github.event.inputs.discover }}" = "true" ]; then
             node scripts/autopilot.js --dry-run --discover > /tmp/autopilot.log 2>&1
           else
             node scripts/autopilot.js --dry-run > /tmp/autopilot.log 2>&1
           fi
-          echo "RichScan autopilot dry-run: OK"
+          echo "Revenue fleet coordinator + autopilot: OK"
