@@ -2,7 +2,7 @@ name: RichScan & Revenue Fleet Autopilot (Public Runner)
 
 on:
   schedule:
-    - cron: '0 14 * * 1-5'
+    - cron: '30 14,19 * * 1-6'
   workflow_dispatch:
     inputs:
       discover:
@@ -37,6 +37,9 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GMAIL_APP_PASSWORD_SELLTHROUGH: ${{ secrets.GMAIL_APP_PASSWORD_SELLTHROUGH }}
+          GMAIL_APP_PASSWORD_DAILYTECH: ${{ secrets.GMAIL_APP_PASSWORD_DAILYTECH }}
+          GMAIL_APP_PASSWORD_MEMORYREVIVE: ${{ secrets.GMAIL_APP_PASSWORD_MEMORYREVIVE }}
           DISCOVER_FLAG: ${{ github.event.inputs.discover }}
         run: |
           if node scripts/audit-system-health.js --full > /tmp/audit.log 2>&1; then
@@ -71,12 +74,17 @@ jobs:
             DISCOVER_OPT=""
           fi
 
-          if node scripts/autopilot.js --dry-run ${DISCOVER_OPT} > /tmp/autopilot.log 2>&1; then
-            echo "RichScan discovery autopilot: OK"
+          RUN_MODE_FLAGS="--dry-run"
+          if [ -n "${GMAIL_APP_PASSWORD_SELLTHROUGH:-}" ]; then
+            RUN_MODE_FLAGS="--send-live --confirm-live"
+          fi
+
+          if node scripts/autopilot.js ${RUN_MODE_FLAGS} ${DISCOVER_OPT} > /tmp/autopilot.log 2>&1; then
+            echo "RichScan autopilot (${RUN_MODE_FLAGS}): OK"
           else
             rc=$?
             echo "FAIL_STAGE=autopilot" >> "$GITHUB_ENV"
-            echo "RichScan discovery autopilot: FAILED (exit ${rc})"
+            echo "RichScan autopilot (${RUN_MODE_FLAGS}): FAILED (exit ${rc})"
             exit $rc
           fi
 
