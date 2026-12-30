@@ -36,6 +36,7 @@ jobs:
             rc=$?
             echo "FAIL_STAGE=smoke-test" >> "$GITHUB_ENV"
             echo "MemoryRevive smoke test: FAILED (exit ${rc})"
+            tail -n 25 /tmp/mr_test.log || true
             exit $rc
           fi
 
