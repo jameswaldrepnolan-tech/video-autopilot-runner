@@ -12,15 +12,3 @@ jobs:
     steps:
       - name: Ping MemoryRevive Health
         run: curl -fsS --retry 2 --retry-delay 5 --max-time 45 https://memory-revive.onrender.com/api/health && echo ""
-
-      - name: Alert Telegram if Unreachable
-        if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-              -H "Content-Type: application/json" \
-              -d '{"chat_id":"'"${TELEGRAM_CHAT_ID}"'","text":"MemoryRevive health check FAILED (memory-revive.onrender.com/api/health unreachable after retries)."}' > /dev/null || true
-          fi

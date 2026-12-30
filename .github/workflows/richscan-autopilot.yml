@@ -100,11 +100,9 @@ jobs:
             echo "RichScan state synced: no changes"
           fi
 
-      - name: Telegram Ops Digest & Deduplicated Auto-Fix Issue
+      - name: Silent Ops Summary & Deduplicated Auto-Fix Issue
         if: always()
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
           JOB_STATUS: ${{ job.status }}
           RUN_STAGE: ${{ env.FAIL_STAGE }}
@@ -114,23 +112,17 @@ jobs:
           node - <<'JS'
           const fs = require('fs');
 
-          async function sendTelegram(text) {
-            const token = process.env.TELEGRAM_BOT_TOKEN;
-            const chatId = process.env.TELEGRAM_CHAT_ID;
-            if (!token || !chatId) {
-              console.log('Telegram notification skipped (secrets not configured).');
-              return;
-            }
-            try {
-              const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
-              });
-              console.log(`Telegram alert status: ${res.status}`);
-            } catch (err) {
-              console.log(`Telegram alert failed: ${err.name}`);
-            }
+          function readTail(stage) {
+            const map = {
+              'audit-system-health': '/tmp/audit.log',
+              'smoke-test': '/tmp/test.log',
+              'revenue-coordinator': '/tmp/coordinator.log',
+              'autopilot': '/tmp/autopilot.log',
+            };
+            const logPath = map[stage] || '';
+            if (!logPath || !fs.existsSync(logPath)) return '';
+            const raw = fs.readFileSync(logPath, 'utf8').split('\n').slice(-25).join('\n');
+            return raw.replace(/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*(?:TOKEN|SECRET|KEY)[A-Za-z0-9_]*=[^ \n]+)/g, '[REDACTED]');
           }
 
           async function openDedupIssue(repo, stage, runUrl) {
@@ -138,14 +130,18 @@ jobs:
             if (!pat) return;
             const tag = stage || 'unknown';
             const title = `[Auto-Fix] RichScan loop failed at ${tag}`;
+            const tail = readTail(tag);
+            const logBlock = tail ? `\n\n\`\`\`text\n${tail}\n\`\`\`` : '';
+            const body = `Automated RichScan cloud loop failure detected.\n\n- **Stage:** \`${tag}\`\n- **Run:** ${runUrl}${logBlock}\n\n_Auto-opened silently with dedup protection so Neegy stays quiet._`;
             try {
               const listRes = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&labels=auto-fix&per_page=30`, {
                 headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' },
               });
               if (listRes.ok) {
                 const issues = await listRes.json();
-                if (issues.some((i) => i.title && i.title.includes(tag))) {
-                  console.log(`Deduped: open auto-fix issue already exists for ${tag}.`);
+                const existing = issues.find((i) => i.title && i.title.includes(tag));
+                if (existing) {
+                  console.log(`Deduped: open auto-fix issue #${existing.number} already exists for ${tag}.`);
                   return;
                 }
               }
@@ -156,11 +152,7 @@ jobs:
                   Accept: 'application/vnd.github+json',
                   'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({
-                  title,
-                  body: `Automated RichScan cloud loop failure detected.\n\n- **Stage:** \`${tag}\`\n- **Run:** ${runUrl}\n\n_Auto-opened with dedup protection so repeat failures never spam issues._`,
-                  labels: ['auto-fix'],
-                }),
+                body: JSON.stringify({ title, body, labels: ['auto-fix'] }),
               });
               console.log(`Auto-fix issue status: ${createRes.status}`);
             } catch (err) {
@@ -175,9 +167,7 @@ jobs:
             const runUrl = process.env.RUN_URL || '';
 
             if (status !== 'success') {
-              await sendTelegram(
-                `RichScan Cloud Loop FAILED\nStage: ${stage || 'check_run'}\nAction: Opened deduplicated auto-fix issue if none existed.`
-              );
+              console.log(`RichScan loop FAILED at ${stage || 'pipeline'} (logged silently to auto-fix issue; Neegy suppressed).`);
               await openDedupIssue('jameswaldrepnolan-tech/richscan', stage || 'pipeline', runUrl);
               return;
             }
@@ -190,11 +180,8 @@ jobs:
             }
             const audits = report.auditsGenerated ?? 0;
             const creators = report.creatorsQueued ?? 0;
-            const hotLeads = report.replyScan?.hotLeadsFound ?? 0;
             const found = report.discovery?.found ?? 0;
-            const warnLine = syncWarn ? `\nSync warning: ${syncWarn}` : '';
-            await sendTelegram(
-              `RichScan Daily Loop OK\nAudits: ${audits} | Creators queued: ${creators}\nDiscovery found: ${found} | Hot leads: ${hotLeads}${warnLine}`
-            );
+            const warnNote = syncWarn ? ` | sync=${syncWarn}` : '';
+            console.log(`RichScan Daily Loop OK | audits=${audits} creators=${creators} found=${found}${warnNote}`);
           })();
           JS
