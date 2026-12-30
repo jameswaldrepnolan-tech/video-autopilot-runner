@@ -26,6 +26,11 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Install archival restore deps (ffmpeg + OpenCV/NumPy/Pillow)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          python3 -m pip install -q opencv-python-headless numpy pillow
+
       - name: Run Smoke Tests & Live Health Check (silent logs)
         id: verify
         working-directory: work
