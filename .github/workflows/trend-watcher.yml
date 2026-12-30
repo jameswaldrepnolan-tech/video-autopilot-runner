@@ -1,0 +1,96 @@
+name: Viral Trend Watcher (24/7 Cloud)
+
+on:
+  schedule:
+    - cron: '0 4,16 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: viral-trend-watcher
+  cancel-in-progress: false
+
+jobs:
+  watch-trends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout private video engine
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/viral-video-engine-private
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install yt-dlp and ffmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          python -m pip install --upgrade pip > /dev/null 2>&1
+          pip install yt-dlp > /dev/null 2>&1
+
+      - name: Run Trend Watcher (silent logs)
+        working-directory: work
+        run: |
+          if python agents/viral_clip_spy.py --skip-pacing > /tmp/trend.log 2>&1; then
+            echo "Trend watcher: OK"
+            tail -n 5 /tmp/trend.log || true
+          else
+            rc=$?
+            echo "FAIL_STAGE=viral_clip_spy" >> "$GITHUB_ENV"
+            echo "Trend watcher: FAILED (exit ${rc})"
+            tail -n 20 /tmp/trend.log || true
+            exit $rc
+          fi
+
+      - name: Sync updated trend feed back to private repo
+        if: always() && steps.checkout.outcome == 'success'
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add pipeline/viral_dna_feed.json pipeline/VIRAL_RULES_UNIFIED.json pipeline/clipper_weights.json > /dev/null 2>&1 || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(trends): refresh viral_dna_feed from cloud watcher [skip ci]" > /tmp/git.log 2>&1
+            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
+            git push >> /tmp/git.log 2>&1 || true
+            echo "Trend feed synced: OK"
+          else
+            echo "Trend feed unchanged"
+          fi
+
+      - name: Silent Auto-Fix Issue on Failure
+        if: failure()
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          (async () => {
+            const pat = process.env.PRIVATE_REPO_PAT;
+            if (!pat) return;
+            const repo = 'jameswaldrepnolan-tech/viral-video-engine-private';
+            const title = '[Auto-Fix] Cloud Trend Watcher failed';
+            const tail = fs.existsSync('/tmp/trend.log') ? fs.readFileSync('/tmp/trend.log', 'utf8').split('\n').slice(-20).join('\n') : '';
+            const body = `Automated trend watcher failure.\n\n- **Run:** ${process.env.RUN_URL}\n\n\`\`\`text\n${tail}\n\`\`\`\n\n_Auto-opened silently so Neegy stays quiet._`;
+            try {
+              const res = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&labels=auto-fix&per_page=20`, {
+                headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' },
+              });
+              if (res.ok) {
+                const issues = await res.json();
+                if (issues.find((i) => i.title && i.title.includes('Trend Watcher'))) return;
+              }
+              await fetch(`https://api.github.com/repos/${repo}/issues`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title, body, labels: ['auto-fix'] }),
+              });
+            } catch {}
+          })();
+          JS
