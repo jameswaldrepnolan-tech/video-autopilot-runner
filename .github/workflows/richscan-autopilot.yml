@@ -8,7 +8,7 @@ on:
       discover:
         description: 'Run automated prospect discovery'
         required: false
-        default: 'false'
+        default: 'true'
 
 concurrency:
   group: richscan-autopilot
@@ -17,9 +17,10 @@ concurrency:
 jobs:
   autopilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout private RichScan workspace
+        id: checkout
         uses: actions/checkout@v4
         with:
           repository: jameswaldrepnolan-tech/richscan
@@ -30,23 +31,170 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run Health Audit, 4-Agent Coordinator & Dry-Run Autopilot (silent logs)
+      - name: Run Health Audit, Tests, Coordinator & Discovery Autopilot (silent logs)
+        id: run_loop
         working-directory: work
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCOVER_FLAG: ${{ github.event.inputs.discover }}
         run: |
           if node scripts/audit-system-health.js --full > /tmp/audit.log 2>&1; then
             echo "RichScan health audit: OK"
           else
             rc=$?
+            echo "FAIL_STAGE=audit-system-health" >> "$GITHUB_ENV"
             echo "RichScan health audit: FAILED (exit ${rc})"
             exit $rc
           fi
-          node scripts/revenue-coordinator.js > /tmp/coordinator.log 2>&1 || true
-          if [ "${{ github.event.inputs.discover }}" = "true" ]; then
-            node scripts/autopilot.js --dry-run --discover > /tmp/autopilot.log 2>&1
+
+          if npm test > /tmp/test.log 2>&1; then
+            echo "RichScan smoke test: OK"
           else
-            node scripts/autopilot.js --dry-run > /tmp/autopilot.log 2>&1
+            rc=$?
+            echo "FAIL_STAGE=smoke-test" >> "$GITHUB_ENV"
+            echo "RichScan smoke test: FAILED (exit ${rc})"
+            exit $rc
           fi
-          echo "Revenue fleet coordinator + autopilot: OK"
+
+          if node scripts/revenue-coordinator.js > /tmp/coordinator.log 2>&1; then
+            echo "RichScan revenue coordinator: OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=revenue-coordinator" >> "$GITHUB_ENV"
+            echo "RichScan revenue coordinator: FAILED (exit ${rc})"
+            exit $rc
+          fi
+
+          DISCOVER_OPT="--discover"
+          if [ "${DISCOVER_FLAG}" = "false" ]; then
+            DISCOVER_OPT=""
+          fi
+
+          if node scripts/autopilot.js --dry-run ${DISCOVER_OPT} > /tmp/autopilot.log 2>&1; then
+            echo "RichScan discovery autopilot: OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=autopilot" >> "$GITHUB_ENV"
+            echo "RichScan discovery autopilot: FAILED (exit ${rc})"
+            exit $rc
+          fi
+
+      - name: Sync RichScan state back to private repo
+        if: always() && steps.checkout.outcome == 'success'
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/ logs/ > /dev/null 2>&1 || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync RichScan autopilot state [skip ci]" > /tmp/git.log 2>&1
+            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
+            if git push >> /tmp/git.log 2>&1; then
+              echo "RichScan state synced to private repo: OK"
+            else
+              echo "RichScan state sync: WARN (push rejected)"
+              echo "SYNC_WARN=push_rejected" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "RichScan state synced: no changes"
+          fi
+
+      - name: Telegram Ops Digest & Deduplicated Auto-Fix Issue
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_STAGE: ${{ env.FAIL_STAGE }}
+          SYNC_WARN: ${{ env.SYNC_WARN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+
+          async function sendTelegram(text) {
+            const token = process.env.TELEGRAM_BOT_TOKEN;
+            const chatId = process.env.TELEGRAM_CHAT_ID;
+            if (!token || !chatId) {
+              console.log('Telegram notification skipped (secrets not configured).');
+              return;
+            }
+            try {
+              const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+              });
+              console.log(`Telegram alert status: ${res.status}`);
+            } catch (err) {
+              console.log(`Telegram alert failed: ${err.name}`);
+            }
+          }
+
+          async function openDedupIssue(repo, stage, runUrl) {
+            const pat = process.env.PRIVATE_REPO_PAT;
+            if (!pat) return;
+            const tag = stage || 'unknown';
+            const title = `[Auto-Fix] RichScan loop failed at ${tag}`;
+            try {
+              const listRes = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&labels=auto-fix&per_page=30`, {
+                headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' },
+              });
+              if (listRes.ok) {
+                const issues = await listRes.json();
+                if (issues.some((i) => i.title && i.title.includes(tag))) {
+                  console.log(`Deduped: open auto-fix issue already exists for ${tag}.`);
+                  return;
+                }
+              }
+              const createRes = await fetch(`https://api.github.com/repos/${repo}/issues`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${pat}`,
+                  Accept: 'application/vnd.github+json',
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  title,
+                  body: `Automated RichScan cloud loop failure detected.\n\n- **Stage:** \`${tag}\`\n- **Run:** ${runUrl}\n\n_Auto-opened with dedup protection so repeat failures never spam issues._`,
+                  labels: ['auto-fix'],
+                }),
+              });
+              console.log(`Auto-fix issue status: ${createRes.status}`);
+            } catch (err) {
+              console.log(`Auto-fix issue error: ${err.name}`);
+            }
+          }
+
+          (async () => {
+            const status = process.env.JOB_STATUS || 'unknown';
+            const stage = process.env.RUN_STAGE || '';
+            const syncWarn = process.env.SYNC_WARN || '';
+            const runUrl = process.env.RUN_URL || '';
+
+            if (status !== 'success') {
+              await sendTelegram(
+                `RichScan Cloud Loop FAILED\nStage: ${stage || 'check_run'}\nAction: Opened deduplicated auto-fix issue if none existed.`
+              );
+              await openDedupIssue('jameswaldrepnolan-tech/richscan', stage || 'pipeline', runUrl);
+              return;
+            }
+
+            let report = {};
+            try {
+              report = JSON.parse(fs.readFileSync('work/data/autopilot-report.json', 'utf8'));
+            } catch {
+              report = {};
+            }
+            const audits = report.auditsGenerated ?? 0;
+            const creators = report.creatorsQueued ?? 0;
+            const hotLeads = report.replyScan?.hotLeadsFound ?? 0;
+            const found = report.discovery?.found ?? 0;
+            const warnLine = syncWarn ? `\nSync warning: ${syncWarn}` : '';
+            await sendTelegram(
+              `RichScan Daily Loop OK\nAudits: ${audits} | Creators queued: ${creators}\nDiscovery found: ${found} | Hot leads: ${hotLeads}${warnLine}`
+            );
+          })();
+          JS
