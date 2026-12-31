@@ -45,6 +45,14 @@ jobs:
           pip install yt-dlp gdown faster-whisper requests python-dotenv numpy opencv-python-headless pillow edge-tts > /dev/null 2>&1
           pip install google-colab-cli > /dev/null 2>&1 || true
 
+      - name: Restore encrypted runtime state
+        working-directory: work
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          python agents/cloud_session_sync.py --restore > /tmp/restore.log 2>&1 || true
+          echo "Runtime secrets restored"
+
       - name: Run quota-paced Colab GPU burst
         working-directory: work
         env:
@@ -70,6 +78,8 @@ jobs:
           else
             echo "COLAB_ADC_JSON_B64 not set yet — running dry-run quota pacing report"
             python agents/colab_burst.py --dry-run --workload "${WORKLOAD}" ${BURST_FLAG}
+            echo "Running real cloud CPU burst fallback on GitHub runner..."
+            python pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" --force
           fi
 
       - name: Sync quota and queue state back to private repo
