@@ -1,12 +1,16 @@
-name: Colab GPU Auto-Burst (On-Demand)
+name: Colab GPU Auto-Burst (Twice-Daily + On-Demand)
 
 on:
+  schedule:
+    # Optimal balance: 30 min after 12h Trend Watcher (00:00 & 12:00 UTC)
+    # Catches 48-72h trends fresh while batching 15-18 clips per GPU spin-up
+    - cron: "30 0,12 * * *"
   workflow_dispatch:
     inputs:
       target_clips:
         description: 'Target clips to generate in GPU burst'
         required: false
-        default: '25'
+        default: '18'
       workload:
         description: 'GPU workload profile (video, ai_heavy, general)'
         required: false
@@ -14,7 +18,7 @@ on:
       starting_burst:
         description: 'Allow starting-burst quota boost (up to min(25% remaining, 15 CU))'
         required: false
-        default: 'true'
+        default: 'false'
 
 concurrency:
   group: colab-gpu-burst
@@ -23,7 +27,7 @@ concurrency:
 jobs:
   burst:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Checkout private workspace
         id: checkout
@@ -42,26 +46,37 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           python -m pip install --upgrade pip > /dev/null 2>&1
-          pip install yt-dlp gdown faster-whisper requests python-dotenv numpy opencv-python-headless pillow edge-tts > /dev/null 2>&1
+          pip install playwright yt-dlp gdown faster-whisper google-api-python-client google-auth-oauthlib requests python-dotenv numpy opencv-python-headless pillow edge-tts > /dev/null 2>&1
           pip install google-colab-cli > /dev/null 2>&1 || true
 
-      - name: Restore encrypted runtime state
+      - name: Restore encrypted runtime and posting secrets
         working-directory: work
         env:
+          CR_STATE_B64: ${{ secrets.CR_STATE_B64 }}
+          TT_STATE_B64: ${{ secrets.TT_STATE_B64 }}
+          IG_STATE_B64: ${{ secrets.IG_STATE_B64 }}
+          IG_CLIPB_STATE_B64: ${{ secrets.IG_CLIPB_STATE_B64 }}
+          IG_DAILYFINDS_STATE_B64: ${{ secrets.IG_DAILYFINDS_STATE_B64 }}
+          TT_DAILYFINDS_STATE_B64: ${{ secrets.TT_DAILYFINDS_STATE_B64 }}
+          YT_CLIENT_SECRET_B64: ${{ secrets.YT_CLIENT_SECRET_B64 }}
+          YT_TOKEN_B64: ${{ secrets.YT_TOKEN_B64 }}
+          YT_DAILYFINDS_B64: ${{ secrets.YT_DAILYFINDS_B64 }}
+          YT_SCENEVAULT_B64: ${{ secrets.YT_SCENEVAULT_B64 }}
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
         run: |
           python agents/cloud_session_sync.py --restore > /tmp/restore.log 2>&1 || true
-          echo "Runtime secrets restored"
+          echo "Runtime and posting secrets restored"
 
-      - name: Run quota-paced Colab GPU burst
+      - name: Run quota-paced Colab GPU burst (L4 -> T4 -> CPU fallback)
         working-directory: work
         env:
           COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
           COLAB_OAUTH_TOKEN_B64: ${{ secrets.COLAB_OAUTH_TOKEN_B64 }}
           COLAB_MONTHLY_CU: ${{ secrets.COLAB_MONTHLY_CU }}
-          TARGET_CLIPS: ${{ github.event.inputs.target_clips || '25' }}
+          TARGET_CLIPS: ${{ github.event.inputs.target_clips || '18' }}
           WORKLOAD: ${{ github.event.inputs.workload || 'video' }}
-          STARTING_BURST: ${{ github.event.inputs.starting_burst || 'true' }}
+          STARTING_BURST: ${{ github.event.inputs.starting_burst || 'false' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           export PYTHONPATH="$PWD"
           if [ -n "${COLAB_ADC_JSON_B64:-}" ]; then
@@ -76,28 +91,42 @@ jobs:
           if [ "${STARTING_BURST}" = "true" ]; then
             BURST_FLAG="--starting-burst"
           fi
-
-          if [ -n "${COLAB_ADC_JSON_B64:-}" ] || [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; then
-            python agents/colab_burst.py --workload "${WORKLOAD}" ${BURST_FLAG} --fallback-cpu -- pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" --force
-          else
-            echo "No Colab auth secret set yet — running dry-run quota pacing report"
-            python agents/colab_burst.py --dry-run --workload "${WORKLOAD}" ${BURST_FLAG}
-            echo "Running real cloud CPU burst fallback on GitHub runner..."
-            python pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" --force
+          WORKER_MODE="--min-buffer 15"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            WORKER_MODE="--force"
           fi
 
-      - name: Sync quota and queue state back to private repo
+          if [ -n "${COLAB_ADC_JSON_B64:-}" ] || [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; then
+            python agents/colab_burst.py --workload "${WORKLOAD}" ${BURST_FLAG} --fallback-cpu -- pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" ${WORKER_MODE}
+          else
+            echo "No Colab auth secret set — running dry-run report + CPU batch fallback"
+            python agents/colab_burst.py --dry-run --workload "${WORKLOAD}" ${BURST_FLAG}
+            python pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" ${WORKER_MODE}
+          fi
+
+      - name: Zero-loss audit, publish, submit, and self-improve
+        working-directory: work
+        run: |
+          export PYTHONPATH="$PWD"
+          python agents/auditor_agent.py || true
+          python pipeline/validate_queue.py || true
+          python agents/team_orchestrator.py --publish-only --max-publish 6 --skip-deliver --allow-pending-cr || true
+          python agents/cr_auto_submitter.py || true
+          python agents/analytics_agent.py || true
+          python pipeline/analytics_learner.py --learn || true
+
+      - name: Sync quota, queue, and self-learned state back to private repo
         if: always() && steps.checkout.outcome == 'success'
         working-directory: work
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add colab_quota_state.json agents/colab_quota_state.json campaigns_queue.json published_posts.json daily_quota_state.json > /dev/null 2>&1 || true
+          git add colab_quota_state.json agents/colab_quota_state.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json winning_patterns.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json visual_qa_cache.json content_science_cache.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore(gpu): sync Colab burst quota state [skip ci]" > /tmp/git.log 2>&1
+            git commit -m "chore(gpu): sync Colab burst + analytics state [skip ci]" > /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
             git push >> /tmp/git.log 2>&1 || true
-            echo "Colab quota state synced"
+            echo "Colab burst and analytics state synced"
           else
             echo "No state changes"
           fi
