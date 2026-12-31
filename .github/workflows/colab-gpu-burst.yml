@@ -57,6 +57,7 @@ jobs:
         working-directory: work
         env:
           COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
+          COLAB_OAUTH_TOKEN_B64: ${{ secrets.COLAB_OAUTH_TOKEN_B64 }}
           COLAB_MONTHLY_CU: ${{ secrets.COLAB_MONTHLY_CU }}
           TARGET_CLIPS: ${{ github.event.inputs.target_clips || '25' }}
           WORKLOAD: ${{ github.event.inputs.workload || 'video' }}
@@ -67,16 +68,19 @@ jobs:
             python3 -c 'import base64,os,pathlib; pathlib.Path("/tmp/colab_adc.json").write_bytes(base64.b64decode(os.environ["COLAB_ADC_JSON_B64"]))'
             export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
           fi
+          if [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; then
+            python3 -c 'import base64,os,pathlib; p=pathlib.Path.home()/".config"/"colab-cli"/"token.json"; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(base64.b64decode(os.environ["COLAB_OAUTH_TOKEN_B64"]))'
+          fi
 
           BURST_FLAG=""
           if [ "${STARTING_BURST}" = "true" ]; then
             BURST_FLAG="--starting-burst"
           fi
 
-          if [ -n "${COLAB_ADC_JSON_B64:-}" ]; then
+          if [ -n "${COLAB_ADC_JSON_B64:-}" ] || [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; then
             python agents/colab_burst.py --workload "${WORKLOAD}" ${BURST_FLAG} --fallback-cpu -- pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" --force
           else
-            echo "COLAB_ADC_JSON_B64 not set yet — running dry-run quota pacing report"
+            echo "No Colab auth secret set yet — running dry-run quota pacing report"
             python agents/colab_burst.py --dry-run --workload "${WORKLOAD}" ${BURST_FLAG}
             echo "Running real cloud CPU burst fallback on GitHub runner..."
             python pipeline/colab_gpu_batch_worker.py --target-clips "${TARGET_CLIPS}" --force

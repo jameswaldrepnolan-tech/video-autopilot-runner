@@ -77,12 +77,16 @@ jobs:
         working-directory: work
         env:
           COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
+          COLAB_OAUTH_TOKEN_B64: ${{ secrets.COLAB_OAUTH_TOKEN_B64 }}
           COLAB_MONTHLY_CU: ${{ secrets.COLAB_MONTHLY_CU }}
         run: |
           export PYTHONPATH="$PWD"
           if [ -n "${COLAB_ADC_JSON_B64:-}" ]; then
             python3 -c 'import base64,os,pathlib; pathlib.Path("/tmp/colab_adc.json").write_bytes(base64.b64decode(os.environ["COLAB_ADC_JSON_B64"]))'
             export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          fi
+          if [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; then
+            python3 -c 'import base64,os,pathlib; p=pathlib.Path.home()/".config"/"colab-cli"/"token.json"; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(base64.b64decode(os.environ["COLAB_OAUTH_TOKEN_B64"]))'
           fi
           CHECKPOINT="/tmp/pipeline_checkpoint.json"
           echo '{"started_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","steps":[]}' > "$CHECKPOINT"
