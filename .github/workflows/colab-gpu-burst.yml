@@ -120,16 +120,19 @@ jobs:
       - name: Sync quota, queue, and self-learned state back to private repo
         if: always() && steps.checkout.outcome == 'success'
         working-directory: work
+        env:
+          GDRIVE_TOKEN_B64: ${{ secrets.GDRIVE_TOKEN_B64 }}
         run: |
+          export PYTHONPATH="$PWD"
+          python pipeline/cloud_queue_sync.py --push || true
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git pull --rebase --autostash origin main > /tmp/git.log 2>&1 || true
           git add colab_quota_state.json agents/colab_quota_state.json cloud_queue_manifest.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json winning_patterns.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json visual_qa_cache.json content_science_cache.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore(gpu): sync Colab burst quota state [skip ci]" >> /tmp/git.log 2>&1
-            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
+            git commit -m "chore(gpu): sync Colab burst quota + queue state [skip ci]" > /tmp/git.log 2>&1 || true
+            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || git rebase --abort >> /tmp/git.log 2>&1 || true
             git push >> /tmp/git.log 2>&1 || true
-            echo "Colab burst quota state synced"
+            echo "Colab burst quota and queue state synced"
           else
             echo "No state changes"
           fi
