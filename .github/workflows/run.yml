@@ -76,6 +76,7 @@ jobs:
       - name: Execute pipeline
         working-directory: work
         env:
+          GDRIVE_TOKEN_B64: ${{ secrets.GDRIVE_TOKEN_B64 }}
           COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
           COLAB_OAUTH_TOKEN_B64: ${{ secrets.COLAB_OAUTH_TOKEN_B64 }}
           COLAB_MONTHLY_CU: ${{ secrets.COLAB_MONTHLY_CU }}
@@ -101,45 +102,13 @@ jobs:
           }
           FAIL_RC=0
           for spec in \
-            "step_01:agents/campaign_hunter.py" \
-            "step_02:agents/scout_agent.py" \
-            "step_03:pipeline/cloud_girl_clean_cutter.py" \
-            "step_04:pipeline/ready_ad_packager.py"
-          do
-            label="${spec%%:*}"
-            cmd="${spec#*:}"
-            if timeout 300 python $cmd > /tmp/step.log 2>&1; then
-              echo "${label}: OK"
-              append_cp "$label" "ok" 0
-            else
-              rc=$?
-              echo "${label}: FAILED (exit ${rc})"
-              append_cp "$label" "failed" "$rc"
-              FAIL_RC=$rc
-              exit $rc
-            fi
-          done
-
-          if { [ -n "${COLAB_ADC_JSON_B64:-}" ] || [ -n "${COLAB_OAUTH_TOKEN_B64:-}" ]; } && [ -f "agents/colab_burst.py" ]; then
-            if timeout 600 python agents/colab_burst.py --workload video --fallback-cpu -- pipeline/colab_gpu_batch_worker.py --target-clips 25 --min-buffer 15 > /tmp/colab_burst.log 2>&1; then
-              echo "colab_gpu_burst: OK"
-              append_cp "colab_gpu_burst" "ok" 0
-            else
-              echo "colab_gpu_burst: WARN (falling back to normal CPU steps)"
-              append_cp "colab_gpu_burst" "fallback" 0
-            fi
-          fi
-
-          for spec in \
-            "step_05:pipeline/allin_show_v1.py --max-clips 3 --max-seconds 120" \
-            "step_06:pipeline/viral_story_cutter.py --max-seconds 150" \
-            "step_07:pipeline/quality_gate.py --apply" \
-            "step_08:agents/auditor_agent.py" \
-            "step_09:pipeline/validate_queue.py" \
-            "step_10:agents/team_orchestrator.py --publish-only --max-publish 6 --skip-deliver --allow-pending-cr" \
-            "step_11:agents/cr_auto_submitter.py" \
-            "step_12:agents/cr_earnings_sync.py --force" \
-            "step_13:agents/analytics_agent.py"
+            "step_01:pipeline/cloud_queue_sync.py --pull --max-kits 6" \
+            "step_02:pipeline/validate_queue.py" \
+            "step_03:agents/team_orchestrator.py --publish-only --max-publish 3 --skip-deliver --allow-pending-cr" \
+            "step_04:agents/cr_auto_submitter.py" \
+            "step_05:agents/cr_earnings_sync.py --force" \
+            "step_06:agents/analytics_agent.py" \
+            "step_07:pipeline/analytics_learner.py --learn"
           do
             label="${spec%%:*}"
             cmd="${spec#*:}"
@@ -153,7 +122,7 @@ jobs:
               echo "--- Redacted failure tail (last 15 lines) ---"
               tail -n 15 /tmp/step.log | sed -E 's/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*SECRET[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*KEY[A-Za-z0-9_]*=[^ ]+)/[REDACTED]/g' || true
               FAIL_RC=$rc
-              if [ "$label" != "step_10" ] && [ "$label" != "step_11" ] && [ "$label" != "step_12" ]; then
+              if [ "$label" != "step_03" ] && [ "$label" != "step_04" ] && [ "$label" != "step_05" ]; then
                 exit $rc
               fi
             fi
@@ -177,7 +146,7 @@ jobs:
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add TEAM_STATUS.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json colab_quota_state.json agents/colab_quota_state.json visual_qa_cache.json content_science_cache.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json > /dev/null 2>&1 || true
+          git add TEAM_STATUS.json cloud_queue_manifest.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json colab_quota_state.json agents/colab_quota_state.json visual_qa_cache.json content_science_cache.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true

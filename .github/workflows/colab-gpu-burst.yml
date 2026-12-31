@@ -62,7 +62,6 @@ jobs:
           YT_TOKEN_B64: ${{ secrets.YT_TOKEN_B64 }}
           YT_DAILYFINDS_B64: ${{ secrets.YT_DAILYFINDS_B64 }}
           YT_SCENEVAULT_B64: ${{ secrets.YT_SCENEVAULT_B64 }}
-          GDRIVE_TOKEN_B64: ${{ secrets.GDRIVE_TOKEN_B64 }}
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
         run: |
           python agents/cloud_session_sync.py --restore > /tmp/restore.log 2>&1 || true
@@ -72,6 +71,7 @@ jobs:
         working-directory: work
         env:
           PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          GDRIVE_TOKEN_B64: ${{ secrets.GDRIVE_TOKEN_B64 }}
           CR_STATE_B64: ${{ secrets.CR_STATE_B64 }}
           TT_STATE_B64: ${{ secrets.TT_STATE_B64 }}
           IG_STATE_B64: ${{ secrets.IG_STATE_B64 }}
@@ -82,7 +82,6 @@ jobs:
           YT_TOKEN_B64: ${{ secrets.YT_TOKEN_B64 }}
           YT_DAILYFINDS_B64: ${{ secrets.YT_DAILYFINDS_B64 }}
           YT_SCENEVAULT_B64: ${{ secrets.YT_SCENEVAULT_B64 }}
-          GDRIVE_TOKEN_B64: ${{ secrets.GDRIVE_TOKEN_B64 }}
           DOTENV_B64: ${{ secrets.DOTENV_B64 }}
           COLAB_ADC_JSON_B64: ${{ secrets.COLAB_ADC_JSON_B64 }}
           COLAB_OAUTH_TOKEN_B64: ${{ secrets.COLAB_OAUTH_TOKEN_B64 }}
@@ -125,7 +124,7 @@ jobs:
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
           git pull --rebase --autostash origin main > /tmp/git.log 2>&1 || true
-          git add colab_quota_state.json agents/colab_quota_state.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json winning_patterns.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json visual_qa_cache.json content_science_cache.json gdrive_offload_manifest.json > /dev/null 2>&1 || true
+          git add colab_quota_state.json agents/colab_quota_state.json cloud_queue_manifest.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json winning_patterns.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json visual_qa_cache.json content_science_cache.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(gpu): sync Colab burst quota state [skip ci]" >> /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
