@@ -1,0 +1,127 @@
+name: Private Repo Unlimited Free CI (Public Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: 'Private repository name under jameswaldrepnolan-tech'
+        required: true
+        type: choice
+        options:
+          - GamePlan
+          - richscan
+          - memory-revive
+          - viral-video-engine-private
+          - commonapp-optimizer-cloud
+          - cold-call-growth-engine-private
+      ref:
+        description: 'Branch, tag, or commit SHA to verify'
+        required: false
+        type: string
+        default: main
+
+concurrency:
+  group: free-ci-${{ inputs.repo }}-${{ inputs.ref || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout private repo (credentials not persisted)
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/${{ inputs.repo }}
+          ref: ${{ inputs.ref || 'main' }}
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+          path: work
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run checks (silent logs — zero private output printed)
+        id: checks
+        working-directory: work
+        run: |
+          start_ts=$(date +%s)
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          rc=0
+          mode="none"
+
+          if [ -f package.json ]; then
+            mode="node"
+            {
+              if [ -f package-lock.json ]; then
+                npm ci --no-audit --no-fund
+              else
+                npm install --no-audit --no-fund
+              fi
+              if node -e "const s=require('./package.json').scripts||{}; process.exit(s.typecheck?0:1)"; then
+                npm run typecheck
+              fi
+              if node -e "const s=require('./package.json').scripts||{}; process.exit(s.test?0:1)"; then
+                npm test
+              fi
+            } > /tmp/ci.log 2>&1 || rc=$?
+          elif [ -f pytest.ini ] || [ -f pyproject.toml ] || [ -f requirements.txt ] || compgen -G "tests/*.py" > /dev/null; then
+            mode="python"
+            {
+              if [ -f requirements.txt ]; then pip install -q -r requirements.txt; fi
+              if command -v pytest >/dev/null 2>&1; then
+                pytest -q
+              else
+                python3 -m unittest discover -s tests
+              fi
+            } > /tmp/ci.log 2>&1 || rc=$?
+          fi
+
+          elapsed=$(( $(date +%s) - start_ts ))
+          echo "elapsed=$elapsed" >> "$GITHUB_OUTPUT"
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+          if [ "$rc" -eq 0 ]; then
+            echo "RESULT=PASS | repo=${{ inputs.repo }} | mode=${mode} | elapsed=${elapsed}s"
+          else
+            echo "RESULT=FAIL | repo=${{ inputs.repo }} | mode=${mode} | exit=${rc} | elapsed=${elapsed}s"
+            exit "$rc"
+          fi
+
+      - name: Post commit status back to private repo
+        if: always() && steps.checks.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          SHA: ${{ steps.checks.outputs.sha }}
+          ELAPSED: ${{ steps.checks.outputs.elapsed }}
+          EXIT_CODE: ${{ steps.checks.outputs.exit_code }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "STATUS_POST=skipped_missing_pat"
+            exit 0
+          fi
+          if [ "$EXIT_CODE" = "0" ]; then
+            state="success"
+            desc="Passed on free public runner (${ELAPSED}s)"
+          else
+            state="failure"
+            desc="Failed (exit ${EXIT_CODE}) on free public runner (${ELAPSED}s)"
+          fi
+          if gh api -X POST "repos/jameswaldrepnolan-tech/${{ inputs.repo }}/statuses/${SHA}" \
+            -f state="$state" \
+            -f context="ci/public-free-runner" \
+            -f description="$desc" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            > /dev/null 2>&1; then
+            echo "STATUS_POST=OK ($state)"
+          else
+            echo "STATUS_POST=WARN (token scope may not allow statuses:write)"
+          fi
