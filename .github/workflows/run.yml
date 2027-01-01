@@ -102,6 +102,7 @@ jobs:
           }
           FAIL_RC=0
           for spec in \
+            "step_00:pipeline/cloud_cpu_refill.py --min-buffer 6" \
             "step_01:pipeline/cloud_queue_sync.py --pull --max-kits 6" \
             "step_02:pipeline/validate_queue.py" \
             "step_03:agents/team_orchestrator.py --publish-only --max-publish 3 --skip-deliver --allow-pending-cr" \
@@ -151,7 +152,7 @@ jobs:
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add TEAM_STATUS.json cloud_queue_manifest.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json colab_quota_state.json agents/colab_quota_state.json visual_qa_cache.json content_science_cache.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json > /dev/null 2>&1 || true
+          git add TEAM_STATUS.json cloud_queue_manifest.json cloud_sources_manifest.json campaigns_queue.json published_posts.json posted_urls.json submitted_to_cr.json daily_quota_state.json analytics_ledger.json analytics_cache.json cr_campaign_cooldowns.json cr_earnings.json winning_patterns.json backend_cooldowns.json active_models.json pending_cr_submissions.json expired_cr_submissions.json colab_quota_state.json agents/colab_quota_state.json visual_qa_cache.json content_science_cache.json pipeline/clipper_weights.json pipeline/VIRAL_RULES_UNIFIED.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync state [skip ci]" > /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
