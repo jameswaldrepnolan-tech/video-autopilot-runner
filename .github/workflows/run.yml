@@ -105,6 +105,8 @@ jobs:
             "step_01:pipeline/cloud_queue_sync.py --pull --max-kits 6" \
             "step_02:pipeline/validate_queue.py" \
             "step_03:agents/team_orchestrator.py --publish-only --max-publish 3 --skip-deliver --allow-pending-cr" \
+            "step_03b:agents/tiktok_local_poster.py --post-next --max-posts 1" \
+            "step_03c:agents/instagram_local_poster.py --post-next --max-posts 1" \
             "step_04:agents/cr_auto_submitter.py" \
             "step_05:agents/cr_earnings_sync.py --force" \
             "step_06:agents/analytics_agent.py" \
@@ -115,6 +117,9 @@ jobs:
             if timeout 300 python $cmd > /tmp/step.log 2>&1; then
               echo "${label}: OK"
               append_cp "$label" "ok" 0
+              if [ "$label" = "step_03" ] || [ "$label" = "step_03b" ] || [ "$label" = "step_03c" ]; then
+                tail -n 12 /tmp/step.log | sed -E 's/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*SECRET[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*KEY[A-Za-z0-9_]*=[^ ]+)/[REDACTED]/g' || true
+              fi
             else
               rc=$?
               echo "${label}: FAILED (exit ${rc})"
@@ -122,7 +127,7 @@ jobs:
               echo "--- Redacted failure tail (last 15 lines) ---"
               tail -n 15 /tmp/step.log | sed -E 's/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*SECRET[A-Za-z0-9_]*=[^ ]+|[A-Za-z0-9_]*KEY[A-Za-z0-9_]*=[^ ]+)/[REDACTED]/g' || true
               FAIL_RC=$rc
-              if [ "$label" != "step_03" ] && [ "$label" != "step_04" ] && [ "$label" != "step_05" ]; then
+              if [ "$label" != "step_03" ] && [ "$label" != "step_03b" ] && [ "$label" != "step_03c" ] && [ "$label" != "step_04" ] && [ "$label" != "step_05" ]; then
                 exit $rc
               fi
             fi
