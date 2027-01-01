@@ -2,7 +2,7 @@ name: RichScan & Revenue Fleet Autopilot (Public Runner)
 
 on:
   schedule:
-    - cron: '30 14,19 * * 1-6'
+    - cron: '17 14,19 * * *'
   workflow_dispatch:
     inputs:
       discover:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   autopilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout private RichScan workspace
         id: checkout
@@ -31,15 +31,16 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run Health Audit, Tests, Coordinator & Discovery Autopilot (silent logs)
+      - name: Run Health Audit, Tests, Discovery, Publish, Live Outreach & Follow-Ups
         id: run_loop
         working-directory: work
         env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GMAIL_APP_PASSWORD_SELLTHROUGH: ${{ secrets.GMAIL_APP_PASSWORD_SELLTHROUGH }}
           GMAIL_APP_PASSWORD_DAILYTECH: ${{ secrets.GMAIL_APP_PASSWORD_DAILYTECH }}
-          GMAIL_APP_PASSWORD_MEMORYREVIVE: ${{ secrets.GMAIL_APP_PASSWORD_MEMORYREVIVE }}
           DISCOVER_FLAG: ${{ github.event.inputs.discover }}
         run: |
           if node scripts/audit-system-health.js --full > /tmp/audit.log 2>&1; then
@@ -74,17 +75,44 @@ jobs:
             DISCOVER_OPT=""
           fi
 
+          if node scripts/autopilot.js --dry-run ${DISCOVER_OPT} > /tmp/autopilot-dry.log 2>&1; then
+            echo "RichScan discovery & audit generation: OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=autopilot-dry-run" >> "$GITHUB_ENV"
+            echo "RichScan discovery & audit generation: FAILED (exit ${rc})"
+            exit $rc
+          fi
+
+          if node scripts/publish-audits.js > /tmp/publish.log 2>&1; then
+            echo "RichScan publish audit pages: OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=publish-audits" >> "$GITHUB_ENV"
+            echo "RichScan publish audit pages: FAILED (exit ${rc})"
+            exit $rc
+          fi
+
           RUN_MODE_FLAGS="--dry-run"
           if [ -n "${GMAIL_APP_PASSWORD_SELLTHROUGH:-}" ]; then
             RUN_MODE_FLAGS="--send-live --confirm-live"
           fi
 
-          if node scripts/autopilot.js ${RUN_MODE_FLAGS} ${DISCOVER_OPT} > /tmp/autopilot.log 2>&1; then
+          if node scripts/autopilot.js ${RUN_MODE_FLAGS} > /tmp/autopilot.log 2>&1; then
             echo "RichScan autopilot (${RUN_MODE_FLAGS}): OK"
           else
             rc=$?
             echo "FAIL_STAGE=autopilot" >> "$GITHUB_ENV"
             echo "RichScan autopilot (${RUN_MODE_FLAGS}): FAILED (exit ${rc})"
+            exit $rc
+          fi
+
+          if node scripts/followup-engine.js ${RUN_MODE_FLAGS} > /tmp/followup.log 2>&1; then
+            echo "RichScan follow-up engine (${RUN_MODE_FLAGS}): OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=followup-engine" >> "$GITHUB_ENV"
+            echo "RichScan follow-up engine (${RUN_MODE_FLAGS}): FAILED (exit ${rc})"
             exit $rc
           fi
 
@@ -94,7 +122,7 @@ jobs:
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/ logs/ > /dev/null 2>&1 || true
+          git add data/ logs/ public/audits/ > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(cloud): sync RichScan autopilot state [skip ci]" > /tmp/git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
@@ -125,7 +153,10 @@ jobs:
               'audit-system-health': '/tmp/audit.log',
               'smoke-test': '/tmp/test.log',
               'revenue-coordinator': '/tmp/coordinator.log',
+              'autopilot-dry-run': '/tmp/autopilot-dry.log',
+              'publish-audits': '/tmp/publish.log',
               'autopilot': '/tmp/autopilot.log',
+              'followup-engine': '/tmp/followup.log',
             };
             const logPath = map[stage] || '';
             if (!logPath || !fs.existsSync(logPath)) return '';
@@ -186,10 +217,28 @@ jobs:
             } catch {
               report = {};
             }
-            const audits = report.auditsGenerated ?? 0;
+            let dryReport = {};
+            try {
+              const dryText = fs.readFileSync('/tmp/autopilot-dry.log', 'utf8');
+              const start = dryText.indexOf('{');
+              if (start >= 0) dryReport = JSON.parse(dryText.slice(start));
+            } catch {
+              dryReport = {};
+            }
+            let fuReport = {};
+            try {
+              const fuText = fs.readFileSync('/tmp/followup.log', 'utf8');
+              const start = fuText.indexOf('{');
+              if (start >= 0) fuReport = JSON.parse(fuText.slice(start));
+            } catch {
+              fuReport = {};
+            }
+            const audits = dryReport.auditsGenerated ?? report.auditsGenerated ?? 0;
             const creators = report.creatorsQueued ?? 0;
-            const found = report.discovery?.found ?? 0;
+            const found = dryReport.discovery?.found ?? report.discovery?.found ?? 0;
+            const sentLive = report.sentLive ?? 0;
+            const followupsSent = fuReport.sentNow ?? 0;
             const warnNote = syncWarn ? ` | sync=${syncWarn}` : '';
-            console.log(`RichScan Daily Loop OK | audits=${audits} creators=${creators} found=${found}${warnNote}`);
+            console.log(`RichScan Daily Loop OK | found=${found} audits=${audits} sentLive=${sentLive} followups=${followupsSent} creators=${creators}${warnNote}`);
           })();
           JS
