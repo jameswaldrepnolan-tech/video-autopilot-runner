@@ -1,0 +1,39 @@
+name: GamePlan Live Check (Public Runner)
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: gameplan-live-check
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Compare live version with main (silent)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "STATUS=skipped_missing_pat"
+            exit 0
+          fi
+          main_sha=$(gh api repos/jameswaldrepnolan-tech/GamePlan/commits/main --jq '.sha' 2>/dev/null || echo "")
+          main_date=$(gh api repos/jameswaldrepnolan-tech/GamePlan/commits/main --jq '.commit.committer.date' 2>/dev/null || echo "")
+          if [ -z "$main_sha" ] || [ -z "$main_date" ]; then
+            echo "STATUS=warn_api_unreachable"
+            exit 0
+          fi
+          age=$(( $(date +%s) - $(date -d "$main_date" +%s) ))
+          live=$(curl -fsS -m 15 https://gameplanapp.duckdns.org/api/health 2>/dev/null | jq -r '.version // "unknown"' 2>/dev/null || echo "unreachable")
+          short_main="${main_sha:0:12}"
+          if [ "$live" = "$short_main" ] || [ "$age" -lt 2400 ]; then
+            echo "STATUS=OK | age=${age}s"
+            exit 0
+          fi
+          echo "STATUS=DRIFT | age_min=$((age/60))"
+          exit 1
