@@ -37,6 +37,7 @@ jobs:
           ref: ${{ inputs.ref || 'main' }}
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
+          submodules: false
           path: work
 
       - uses: actions/setup-node@v4
