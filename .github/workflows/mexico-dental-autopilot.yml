@@ -1,0 +1,108 @@
+name: Mexico Dental Multi-Channel Autopilot (Cloud Runner)
+
+on:
+  schedule:
+    - cron: '20 14,17,20,23 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: mexico-dental-autopilot
+  cancel-in-progress: false
+
+jobs:
+  autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout private mexico-dental-engine
+        id: checkout_engine
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/mexico-dental-engine
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - name: Checkout public mexico-dental-demos
+        id: checkout_demos
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/mexico-dental-demos
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work/demos
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright Chromium
+        run: |
+          pip install --quiet playwright
+          playwright install chromium
+
+      - name: Run unit tests
+        working-directory: work
+        run: python -m unittest discover -s tests -v
+
+      - name: Run auto-discover, demo publish, inbox scan & email outreach
+        id: run_engine
+        working-directory: work
+        env:
+          GMAIL_APP_PASSWORD_SELLTHROUGH: ${{ secrets.GMAIL_APP_PASSWORD_SELLTHROUGH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: python scripts/autopilot_engine.py --ignore-hours
+
+      - name: Auto-submit no-email clinic contact forms (skips CAPTCHAs)
+        working-directory: work
+        continue-on-error: true
+        run: python scripts/auto_submit_forms.py --max-forms 5
+
+      - name: Push new clinic demos to GitHub Pages
+        if: always() && steps.checkout_demos.outcome == 'success'
+        working-directory: work/demos
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): auto-publish verified clinic demos"
+            git pull --rebase --autostash origin main || true
+            git push || true
+          fi
+
+      - name: Sync state back to private mexico-dental-engine
+        if: always() && steps.checkout_engine.outcome == 'success'
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/ outbox/ logs/ 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync Mexico dental autopilot state [skip ci]"
+            git pull --rebase --autostash origin main || true
+            git push || true
+          fi
+
+      - name: Silent auto-fix issue on failure (never spams Neegy)
+        if: failure()
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node -e '
+            const pat = process.env.PRIVATE_REPO_PAT;
+            if (!pat) process.exit(0);
+            const repo = "jameswaldrepnolan-tech/mexico-dental-engine";
+            const title = "[Auto-Fix] Mexico Dental cloud autopilot failed";
+            fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=20`, {
+              headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" }
+            }).then(r => r.ok ? r.json() : []).then(issues => {
+              if (issues.some(i => i.title === title)) return;
+              return fetch(`https://api.github.com/repos/${repo}/issues`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+                body: JSON.stringify({ title, body: `Automated cloud run failed.\n\nRun: ${process.env.RUN_URL}` })
+              });
+            }).catch(() => {});
+          '
