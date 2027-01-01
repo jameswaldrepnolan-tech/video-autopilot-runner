@@ -29,16 +29,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout private repo (credentials not persisted)
+      - name: Fetch private repo (no submodules, credentials never persisted)
         id: checkout
-        uses: actions/checkout@v4
-        with:
-          repository: jameswaldrepnolan-tech/${{ inputs.repo }}
-          ref: ${{ inputs.ref || 'main' }}
-          token: ${{ secrets.PRIVATE_REPO_PAT }}
-          persist-credentials: false
-          submodules: false
-          path: work
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          TARGET_REPO: ${{ inputs.repo }}
+          TARGET_REF: ${{ inputs.ref || 'main' }}
+        run: |
+          if [ -z "$PRIVATE_REPO_PAT" ]; then
+            echo "CHECKOUT=FAIL (missing PAT)"
+            exit 1
+          fi
+          rm -rf work
+          mkdir -p work
+          cd work
+          git init -q
+          git remote add origin "https://github.com/jameswaldrepnolan-tech/${TARGET_REPO}.git"
+          auth_b64=$(printf 'x-access-token:%s' "$PRIVATE_REPO_PAT" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth_b64}" \
+            fetch -q --depth 1 --no-recurse-submodules origin "$TARGET_REF" > /tmp/checkout.log 2>&1
+          git checkout -q --detach FETCH_HEAD
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "CHECKOUT=OK | repo=${TARGET_REPO}"
 
       - uses: actions/setup-node@v4
         with:
@@ -53,8 +66,6 @@ jobs:
         working-directory: work
         run: |
           start_ts=$(date +%s)
-          sha=$(git rev-parse HEAD)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           rc=0
           mode="none"
 
@@ -98,12 +109,12 @@ jobs:
           fi
 
       - name: Post commit status back to private repo
-        if: always() && steps.checks.outputs.sha != ''
+        if: always() && steps.checkout.outputs.sha != ''
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
-          SHA: ${{ steps.checks.outputs.sha }}
-          ELAPSED: ${{ steps.checks.outputs.elapsed }}
-          EXIT_CODE: ${{ steps.checks.outputs.exit_code }}
+          SHA: ${{ steps.checkout.outputs.sha }}
+          ELAPSED: ${{ steps.checks.outputs.elapsed || '0' }}
+          EXIT_CODE: ${{ steps.checks.outputs.exit_code || '1' }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "STATUS_POST=skipped_missing_pat"
@@ -124,5 +135,5 @@ jobs:
             > /dev/null 2>&1; then
             echo "STATUS_POST=OK ($state)"
           else
-            echo "STATUS_POST=WARN (token scope may not allow statuses:write)"
+            echo "STATUS_POST=WARN (status post failed)"
           fi

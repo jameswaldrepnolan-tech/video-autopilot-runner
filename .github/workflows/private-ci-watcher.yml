@@ -1,0 +1,92 @@
+name: Private Repo Auto-CI Watcher (Public Runner)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: private-ci-watcher
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check private repos for untested commits/PRs and dispatch free CI
+        env:
+          PRIVATE_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          DISPATCH_TOKEN: ${{ github.token }}
+          RUNNER_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$PRIVATE_TOKEN" ]; then
+            echo "WATCHER=skipped_missing_pat"
+            exit 0
+          fi
+
+          REPOS=(
+            "GamePlan"
+            "richscan"
+            "memory-revive"
+            "viral-video-engine-private"
+            "commonapp-optimizer-cloud"
+            "cold-call-growth-engine-private"
+          )
+
+          dispatched=0
+          max_dispatch=4
+
+          for repo in "${REPOS[@]}"; do
+            if [ "$dispatched" -ge "$max_dispatch" ]; then
+              echo "LIMIT_REACHED max=${max_dispatch}"
+              break
+            fi
+
+            main_sha=$(GH_TOKEN="$PRIVATE_TOKEN" gh api "repos/jameswaldrepnolan-tech/${repo}/commits/main" --jq '.sha' 2>/dev/null || echo "")
+            pr_shas=$(GH_TOKEN="$PRIVATE_TOKEN" gh api "repos/jameswaldrepnolan-tech/${repo}/pulls?state=open&per_page=10" --jq '.[].head.sha' 2>/dev/null || echo "")
+
+            candidates=()
+            [ -n "$main_sha" ] && candidates+=("$main_sha")
+            while IFS= read -r s; do
+              [ -n "$s" ] && candidates+=("$s")
+            done <<< "$pr_shas"
+
+            repo_dispatched=0
+            for sha in "${candidates[@]}"; do
+              if [ "$dispatched" -ge "$max_dispatch" ]; then
+                break
+              fi
+              has_status=$(GH_TOKEN="$PRIVATE_TOKEN" gh api "repos/jameswaldrepnolan-tech/${repo}/commits/${sha}/statuses?per_page=50" \
+                --jq '[.[] | select(.context == "ci/public-free-runner")] | length' 2>/dev/null || echo "0")
+              if [ "${has_status:-0}" -gt 0 ]; then
+                continue
+              fi
+
+              # Mark pending immediately so next tick never double-dispatches
+              GH_TOKEN="$PRIVATE_TOKEN" gh api -X POST "repos/jameswaldrepnolan-tech/${repo}/statuses/${sha}" \
+                -f state="pending" \
+                -f context="ci/public-free-runner" \
+                -f description="Queued on free public runner" \
+                -f target_url="$RUN_URL" > /dev/null 2>&1 || true
+
+              if GH_TOKEN="$DISPATCH_TOKEN" gh workflow run private-repo-ci.yml -R "$RUNNER_REPO" -f repo="$repo" -f ref="$sha" > /dev/null 2>&1; then
+                echo "DISPATCH repo=${repo}"
+                dispatched=$((dispatched + 1))
+                repo_dispatched=$((repo_dispatched + 1))
+              else
+                echo "DISPATCH_WARN repo=${repo}"
+              fi
+            done
+
+            if [ "$repo_dispatched" -eq 0 ]; then
+              echo "UP_TO_DATE repo=${repo}"
+            fi
+          done
+
+          echo "WATCHER_DONE dispatched=${dispatched}"
