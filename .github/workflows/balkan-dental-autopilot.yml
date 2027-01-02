@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update > /dev/null 2>&1
           sudo apt-get install -y ffmpeg > /dev/null 2>&1
-          pip install --quiet playwright edge-tts numpy
+          pip install --quiet playwright edge-tts numpy email-validator
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
             playwright install chromium
           fi
