@@ -1,8 +1,8 @@
-name: MemoryRevive Daily Health & Queue Autopilot (Public Runner)
+name: MemoryRevive 6-Agent Cloud Autopilot (Public Runner)
 
 on:
   schedule:
-    - cron: '0 15 * * *'
+    - cron: '23 14,19 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   autopilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout private MemoryRevive workspace
         id: checkout
@@ -31,22 +31,27 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           python3 -m pip install -q opencv-python-headless numpy pillow
 
-      - name: Run Smoke Tests & Live Health Check (silent logs)
-        id: verify
+      - name: Run Full Health Audit, Tests, Coordinator, Discovery, Community & Live Outreach
+        id: run_loop
         working-directory: work
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GMAIL_APP_PASSWORD_MEMORYREVIVE: ${{ secrets.GMAIL_APP_PASSWORD_MEMORYREVIVE }}
         run: |
-          if npm test > /tmp/mr_test.log 2>&1; then
-            echo "MemoryRevive smoke test: OK"
+          if node scripts/audit_system_health.js --full > /tmp/mr_audit.log 2>&1; then
+            echo "MemoryRevive health audit & test suites: OK"
           else
             rc=$?
-            echo "FAIL_STAGE=smoke-test" >> "$GITHUB_ENV"
-            echo "MemoryRevive smoke test: FAILED (exit ${rc})"
-            tail -n 25 /tmp/mr_test.log || true
+            echo "FAIL_STAGE=audit-system-health" >> "$GITHUB_ENV"
+            echo "MemoryRevive health audit: FAILED (exit ${rc})"
+            tail -n 30 /tmp/mr_audit.log || true
             exit $rc
           fi
 
           if curl -fsS --retry 2 --retry-delay 5 --max-time 45 https://memory-revive.onrender.com/api/health > /tmp/mr_health.json; then
-            echo "MemoryRevive live health: OK"
+            echo "MemoryRevive live Render health: OK"
           else
             rc=$?
             echo "FAIL_STAGE=live-health" >> "$GITHUB_ENV"
@@ -54,43 +59,74 @@ jobs:
             exit $rc
           fi
 
-      - name: Run Creator Outreach (Live when App Password configured)
-        id: outreach
-        if: success()
-        working-directory: work
-        env:
-          GMAIL_APP_PASSWORD_MEMORYREVIVE: ${{ secrets.GMAIL_APP_PASSWORD_MEMORYREVIVE }}
-        run: |
+          if node scripts/marketing_coordinator.js > /tmp/mr_coordinator.log 2>&1; then
+            echo "MemoryRevive 6-agent coordinator & IMAP reply scan: OK"
+          else
+            rc=$?
+            echo "FAIL_STAGE=marketing-coordinator" >> "$GITHUB_ENV"
+            echo "MemoryRevive coordinator: FAILED (exit ${rc})"
+            tail -n 25 /tmp/mr_coordinator.log || true
+            exit $rc
+          fi
+
+          if node scripts/discover_partners.js --limit 6 > /tmp/mr_discover.log 2>&1; then
+            echo "MemoryRevive partner discovery: OK"
+          else
+            echo "MemoryRevive partner discovery: WARN (non-blocking)"
+          fi
+
+          if node scripts/community_scout.js > /tmp/mr_community.log 2>&1; then
+            echo "MemoryRevive community scout: OK"
+          else
+            echo "MemoryRevive community scout: WARN (non-blocking)"
+          fi
+
           if [ -n "${GMAIL_APP_PASSWORD_MEMORYREVIVE:-}" ]; then
+            if node scripts/followup_engine.js --send-live --confirm-live > /tmp/mr_followup.log 2>&1; then
+              echo "MemoryRevive 72h follow-up (LIVE): OK"
+            else
+              rc=$?
+              echo "FAIL_STAGE=followup-engine" >> "$GITHUB_ENV"
+              echo "MemoryRevive follow-up (LIVE): FAILED (exit ${rc})"
+              tail -n 25 /tmp/mr_followup.log || true
+              exit $rc
+            fi
+
             if node scripts/creator_outreach.js --send-live --confirm-live > /tmp/mr_outreach.log 2>&1; then
               echo "MemoryRevive creator outreach (LIVE): OK"
             else
               rc=$?
               echo "FAIL_STAGE=creator-outreach" >> "$GITHUB_ENV"
               echo "MemoryRevive creator outreach (LIVE): FAILED (exit ${rc})"
+              tail -n 25 /tmp/mr_outreach.log || true
               exit $rc
             fi
           else
-            echo "MemoryRevive creator outreach skipped (GMAIL_APP_PASSWORD_MEMORYREVIVE not set yet)"
+            node scripts/creator_outreach.js --dry-run > /tmp/mr_outreach.log 2>&1 || true
+            echo "MemoryRevive outreach ran in DRY_RUN (GMAIL_APP_PASSWORD_MEMORYREVIVE not set)"
           fi
 
-      - name: Sync MemoryRevive outreach state back to private repo
+          if [ -f "data/POSTING_LOCKED.flag" ]; then
+            echo "Social auto-posting skipped cleanly: data/POSTING_LOCKED.flag is active."
+          fi
+
+      - name: Sync MemoryRevive state back to private repo
         if: always() && steps.checkout.outcome == 'success'
         working-directory: work
         run: |
           git config user.name "Cloud Runner Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/creator-sent-history.json data/creator-outreach-queue.json > /dev/null 2>&1 || true
+          git add data/creators.json data/creator-sent-history.json data/creator-outreach-queue.json data/followup-history.json data/suppression.json data/hot-leads.json data/community-queue.json data/marketing-fleet-state.json data/autopilot-config.json > /dev/null 2>&1 || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore(cloud): sync MemoryRevive outreach state [skip ci]" > /tmp/mr_git.log 2>&1
+            git commit -m "chore(cloud): sync MemoryRevive 6-agent state [skip ci]" > /tmp/mr_git.log 2>&1
             git pull --rebase --autostash origin main >> /tmp/mr_git.log 2>&1 || true
             if git push >> /tmp/mr_git.log 2>&1; then
-              echo "MemoryRevive outreach state synced: OK"
+              echo "MemoryRevive state synced: OK"
             else
-              echo "MemoryRevive outreach state sync: WARN (push rejected)"
+              echo "MemoryRevive state sync: WARN (push rejected)"
             fi
           else
-            echo "MemoryRevive outreach state synced: no changes"
+            echo "MemoryRevive state synced: no changes"
           fi
 
       - name: Silent Queue Summary & Deduplicated Auto-Fix Issue
@@ -106,14 +142,16 @@ jobs:
 
           function readTail(stage) {
             const map = {
-              'smoke-test': '/tmp/mr_test.log',
+              'audit-system-health': '/tmp/mr_audit.log',
               'live-health': '/tmp/mr_health.json',
+              'marketing-coordinator': '/tmp/mr_coordinator.log',
+              'followup-engine': '/tmp/mr_followup.log',
               'creator-outreach': '/tmp/mr_outreach.log',
             };
             const logPath = map[stage] || '';
             if (!logPath || !fs.existsSync(logPath)) return '';
             const raw = fs.readFileSync(logPath, 'utf8').split('\n').slice(-25).join('\n');
-            return raw.replace(/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*(?:TOKEN|SECRET|KEY)[A-Za-z0-9_]*=[^ \n]+)/g, '[REDACTED]');
+            return raw.replace(/(gh[pous]_[A-Za-z0-9_]+|sk_[A-Za-z0-9_]+|Bearer [A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]+|[A-Za-z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD)[A-Za-z0-9_]*=[^ \n]+)/g, '[REDACTED]');
           }
 
           async function openDedupIssue(repo, stage, runUrl) {
@@ -123,7 +161,7 @@ jobs:
             const title = `[Auto-Fix] MemoryRevive loop failed at ${tag}`;
             const tail = readTail(tag);
             const logBlock = tail ? `\n\n\`\`\`text\n${tail}\n\`\`\`` : '';
-            const body = `Automated MemoryRevive daily cloud check failure detected.\n\n- **Stage:** \`${tag}\`\n- **Run:** ${runUrl}${logBlock}\n\n_Auto-opened silently with dedup protection so Neegy stays quiet._`;
+            const body = `Automated MemoryRevive cloud loop failure detected.\n\n- **Stage:** \`${tag}\`\n- **Run:** ${runUrl}${logBlock}\n\n_Auto-opened silently with dedup protection so Neegy stays quiet._`;
             try {
               const listRes = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&labels=auto-fix&per_page=30`, {
                 headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' },
@@ -151,19 +189,6 @@ jobs:
             }
           }
 
-          function countItems(filePath) {
-            try {
-              const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-              if (Array.isArray(data)) return data.length;
-              if (Array.isArray(data.ads)) return data.ads.length;
-              if (Array.isArray(data.items)) return data.items.length;
-              if (Array.isArray(data.queue)) return data.queue.length;
-              return Object.keys(data).length;
-            } catch {
-              return 0;
-            }
-          }
-
           (async () => {
             const status = process.env.JOB_STATUS || 'unknown';
             const stage = process.env.RUN_STAGE || '';
@@ -175,8 +200,11 @@ jobs:
               return;
             }
 
-            const reels = countItems('work/ads/ads_manifest.json');
-            const creators = countItems('work/data/creator-outreach-queue.json');
-            console.log(`MemoryRevive Daily Check OK | reels=${reels} creators=${creators}`);
+            let state = {};
+            try { state = JSON.parse(fs.readFileSync('work/data/marketing-fleet-state.json', 'utf8')); } catch {}
+            const unsent = state.agents?.intel?.unsentBuffer ?? 0;
+            const sentToday = state.agents?.inbox?.sentToday ?? 0;
+            const staged = state.agents?.videoInventory?.readyToPostMp4s ?? 0;
+            console.log(`MemoryRevive 6-Agent Cloud OK | unsent=${unsent} sentToday=${sentToday} stagedReels=${staged}`);
           })();
           JS
