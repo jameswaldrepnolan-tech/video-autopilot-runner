@@ -43,6 +43,21 @@ jobs:
         working-directory: work
         run: python -m unittest discover -s tests -v
 
+      - name: Refill YouTube dental creator pool if low
+        working-directory: work
+        continue-on-error: true
+        run: |
+          UNSENT=$(python -c "import json; d=json.load(open('data/dental_creators.json', encoding='utf-8-sig')); sl=json.load(open('outbox/sent_log.json', encoding='utf-8-sig')); sent={str(x.get('email') or '').lower() for x in sl if x.get('status')=='sent'}; cs=d.get('creators',[]) if isinstance(d,dict) else d; print(sum(1 for c in cs if '@' in str(c.get('publicEmailInVideo') or '') and str(c.get('publicEmailInVideo') or '').lower() not in sent))")
+          echo "Unsent creator emails before send: ${UNSENT}"
+          if [ "${UNSENT}" -lt 5 ]; then
+            python scripts/dental_creator_finder.py --max-results 50
+            python scripts/build_action_board.py
+          fi
+
+      - name: Run 6-Gate Pre-Deploy Proof Harness
+        working-directory: work
+        run: python scripts/verify_marketing_team.py --pre-push --ci
+
       - name: Run 6-Agent Marketing Autopilot (Clinics + Creators + Community + Discovery)
         id: run_engine
         working-directory: work
@@ -53,25 +68,10 @@ jobs:
           PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
         run: python scripts/autopilot_engine.py --ignore-hours
 
-      - name: Refill YouTube dental creator pool if low
-        working-directory: work
-        continue-on-error: true
-        run: |
-          UNSENT=$(python -c "import json; d=json.load(open('data/dental_creators.json', encoding='utf-8-sig')); sl=json.load(open('outbox/sent_log.json', encoding='utf-8-sig')); sent={str(x.get('email') or '').lower() for x in sl if x.get('status')=='sent'}; cs=d.get('creators',[]) if isinstance(d,dict) else d; print(sum(1 for c in cs if '@' in str(c.get('publicEmailInVideo') or '') and str(c.get('publicEmailInVideo') or '').lower() not in sent))")
-          echo "Unsent creator emails: ${UNSENT}"
-          if [ "${UNSENT}" -lt 5 ]; then
-            python scripts/dental_creator_finder.py --max-results 40
-            python scripts/build_action_board.py
-          fi
-
       - name: Auto-submit no-email clinic contact forms (skips CAPTCHAs)
         working-directory: work
         continue-on-error: true
         run: python scripts/auto_submit_forms.py --max-forms 5
-
-      - name: Run 6-Gate Pre-Deploy Proof Harness
-        working-directory: work
-        run: python scripts/verify_marketing_team.py --pre-push --ci
 
       - name: Push new clinic demos & SEO hub to GitHub Pages
         if: always() && steps.checkout_demos.outcome == 'success'
