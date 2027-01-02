@@ -1,0 +1,117 @@
+name: Cold-Call Growth Engine 24/7 Marketing Autopilot (Public Runner)
+
+on:
+  schedule:
+    - cron: '23 13,18 * * *'
+  workflow_dispatch:
+    inputs:
+      discover:
+        description: 'Run live lead & creator discovery'
+        required: false
+        default: 'true'
+
+concurrency:
+  group: cold-call-marketing-autopilot
+  cancel-in-progress: false
+
+jobs:
+  autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout private cold-call-growth-engine workspace
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/cold-call-growth-engine-private
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install yt-dlp for creator seeding
+        run: pip install --quiet yt-dlp
+
+      - name: Run 6-Agent Marketing Loop & 6-Gate Proof Harness
+        id: run_loop
+        working-directory: work
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DIALFLOOR_GMAIL_USER: ${{ secrets.DIALFLOOR_GMAIL_USER }}
+          DIALFLOOR_GMAIL_APP_PASSWORD: ${{ secrets.DIALFLOOR_GMAIL_APP_PASSWORD }}
+          CUELINE_GMAIL_USER: ${{ secrets.CUELINE_GMAIL_USER }}
+          CUELINE_GMAIL_APP_PASSWORD: ${{ secrets.CUELINE_GMAIL_APP_PASSWORD }}
+          DISCOVER_FLAG: ${{ github.event.inputs.discover }}
+        run: |
+          set -e
+          python -m unittest discover -s tests -v > /tmp/unit.log 2>&1 || { echo "FAIL_STAGE=unit-tests" >> "$GITHUB_ENV"; tail -n 30 /tmp/unit.log; exit 1; }
+          echo "Unit tests: OK"
+
+          node scripts/verify-all.mjs > /tmp/verify_all.log 2>&1 || { echo "FAIL_STAGE=verify-all" >> "$GITHUB_ENV"; cat /tmp/verify_all.log; exit 1; }
+          echo "verify-all.mjs: OK"
+
+          if [ "${DISCOVER_FLAG}" != "false" ]; then
+            python scripts/marketing/agent1_lead_discovery.py --limit 10 > /tmp/agent1.log 2>&1 || echo "Agent 1 WARN (non-blocking)"
+            python scripts/marketing/agent5_creator_partner_finder.py > /tmp/agent5.log 2>&1 || echo "Agent 5 WARN (non-blocking)"
+          fi
+
+          python scripts/marketing/agent4_community_scout.py > /tmp/agent4.log 2>&1 || echo "Agent 4 WARN (non-blocking)"
+
+          python scripts/marketing/agent2_seo_demos_publisher.py --publish > /tmp/agent2.log 2>&1 || { echo "FAIL_STAGE=agent2-publish" >> "$GITHUB_ENV"; cat /tmp/agent2.log; exit 1; }
+          echo "Agent 2 SEO Hubs published: OK"
+
+          python scripts/marketing/agent6_outbound_followup.py > /tmp/agent6.log 2>&1 || { echo "FAIL_STAGE=agent6-outbound" >> "$GITHUB_ENV"; cat /tmp/agent6.log; exit 1; }
+          echo "Agent 6 Outbound (dry-run unless brand SMTP set): OK"
+
+          python scripts/marketing/revenue_coordinator.py > /tmp/coord.log 2>&1 || { echo "FAIL_STAGE=coordinator" >> "$GITHUB_ENV"; cat /tmp/coord.log; exit 1; }
+          echo "Coordinator: OK"
+
+          python scripts/marketing/verify_marketing_team.py --ci > /tmp/gates.log 2>&1 || { echo "FAIL_STAGE=6-gates" >> "$GITHUB_ENV"; cat /tmp/gates.log; exit 1; }
+          cat /tmp/gates.log
+
+      - name: Sync marketing state back to private repo
+        if: always() && steps.checkout.outcome == 'success'
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add marketing-data/ ads/ready-to-post/manifest.json > /dev/null 2>&1 || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync 6-agent marketing state [skip ci]"
+            git pull --rebase --autostash origin main || true
+            git push || true
+          fi
+
+      - name: Silent auto-fix issue on failure (never spams Telegram)
+        if: failure()
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          FAIL_STAGE: ${{ env.FAIL_STAGE || 'pipeline' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node -e '
+            const pat = process.env.PRIVATE_REPO_PAT;
+            if (!pat) process.exit(0);
+            const repo = "jameswaldrepnolan-tech/cold-call-growth-engine-private";
+            const stage = process.env.FAIL_STAGE || "pipeline";
+            const title = `[Auto-Fix] Cold-Call Marketing loop failed at ${stage}`;
+            fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=20`, {
+              headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" }
+            }).then(r => r.ok ? r.json() : []).then(issues => {
+              if (issues.some(i => i.title === title)) return;
+              return fetch(`https://api.github.com/repos/${repo}/issues`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+                body: JSON.stringify({ title, body: `Automated cloud run failed at stage \`${stage}\`.\n\nRun: ${process.env.RUN_URL}` })
+              });
+            }).catch(() => {});
+          '
