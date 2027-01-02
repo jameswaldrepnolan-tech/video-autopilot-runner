@@ -1,0 +1,131 @@
+name: Balkan Dental Multi-Channel Autopilot (Cloud Runner)
+
+on:
+  schedule:
+    - cron: '35 8,11,14,17 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: balkan-dental-autopilot
+  cancel-in-progress: false
+
+jobs:
+  autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout private balkan-dental-bridge
+        id: checkout_engine
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/balkan-dental-bridge
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work
+
+      - name: Checkout public balkan-dental-demos
+        id: checkout_demos
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/balkan-dental-demos
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work/demos_pages
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-v1
+
+      - name: Install system and Python dependencies
+        run: |
+          sudo apt-get update > /dev/null 2>&1
+          sudo apt-get install -y ffmpeg > /dev/null 2>&1
+          pip install --quiet playwright edge-tts numpy
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium
+          fi
+
+      - name: Run unit tests
+        working-directory: work
+        run: python -m unittest discover -s tests -v
+
+      - name: Run auto-discover, inbox reply/bounce scan & email outreach
+        working-directory: work
+        env:
+          GMAIL_APP_PASSWORD_DAILYTECH: ${{ secrets.GMAIL_APP_PASSWORD_DAILYTECH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: python scripts/autopilot_engine.py --send-live --confirm-live --ignore-hours
+
+      - name: Auto-submit no-email clinic contact forms (skips CAPTCHAs)
+        working-directory: work
+        continue-on-error: true
+        run: python scripts/auto_submit_forms.py --max-forms 4
+
+      - name: Refresh community scout, micro-creators & action board
+        working-directory: work
+        continue-on-error: true
+        run: |
+          python scripts/community_scout.py
+          python scripts/revenue_coordinator.py
+
+      - name: Run 6-Gate Pre-Deploy Verification
+        working-directory: work
+        run: python scripts/verify_marketing_team.py
+
+      - name: Sync static clinic demos to GitHub Pages
+        if: always() && steps.checkout_demos.outcome == 'success'
+        working-directory: work
+        run: |
+          cp -r demos/* demos_pages/
+          cd demos_pages
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): auto-publish verified Balkan clinic demos"
+            git pull --rebase --autostash origin main || true
+            git push || true
+          fi
+
+      - name: Sync state back to private balkan-dental-bridge
+        if: always() && steps.checkout_engine.outcome == 'success'
+        working-directory: work
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/ outbox/ logs/ demos/ 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync Balkan Dental autopilot state [skip ci]"
+            git pull --rebase --autostash origin main || true
+            git push || true
+          fi
+
+      - name: Silent auto-fix issue on failure (never spams Neegy)
+        if: failure()
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node -e '
+            const pat = process.env.PRIVATE_REPO_PAT;
+            if (!pat) process.exit(0);
+            const repo = "jameswaldrepnolan-tech/balkan-dental-bridge";
+            const title = "[Auto-Fix] Balkan Dental cloud autopilot failed";
+            fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=20`, {
+              headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" }
+            }).then(r => r.ok ? r.json() : []).then(issues => {
+              if (issues.some(i => i.title === title)) return;
+              return fetch(`https://api.github.com/repos/${repo}/issues`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+                body: JSON.stringify({ title, body: `Automated cloud run failed.\n\nRun: ${process.env.RUN_URL}` })
+              });
+            }).catch(() => {});
+          '
