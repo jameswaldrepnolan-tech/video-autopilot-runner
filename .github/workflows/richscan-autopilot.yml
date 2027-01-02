@@ -84,6 +84,12 @@ jobs:
             exit $rc
           fi
 
+          if node scripts/community-scout.js > /tmp/community.log 2>&1; then
+            echo "RichScan community scout: OK"
+          else
+            echo "RichScan community scout: WARN (non-blocking rate-limit)"
+          fi
+
           if node scripts/publish-audits.js > /tmp/publish.log 2>&1; then
             echo "RichScan publish audit pages: OK"
           else
