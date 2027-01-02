@@ -1,0 +1,149 @@
+name: Video Studio HQ Marketing Autopilot (Public Runner)
+
+on:
+  schedule:
+    - cron: '23 15,20 * * 1-6'
+  workflow_dispatch:
+    inputs:
+      send_live:
+        description: 'Send live emails within shared daily cap (false = dry-run)'
+        required: false
+        default: 'true'
+
+concurrency:
+  group: vshq-marketing-autopilot
+  cancel-in-progress: false
+
+jobs:
+  marketing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout video-studio-hq
+        id: checkout_hq
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/video-studio-hq
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work/video-studio-hq
+
+      - name: Checkout viral-video-engine (read-only coordination)
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/viral-video-engine-private
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work/viral-video-engine
+
+      - name: Checkout richscan (shared inbox cap coordination)
+        uses: actions/checkout@v4
+        with:
+          repository: jameswaldrepnolan-tech/richscan
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: work/richscan
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install Python dependencies & Chromium
+        run: |
+          python -m pip install --upgrade pip > /tmp/pip.log 2>&1
+          pip install edge-tts numpy playwright yt-dlp requests google-auth google-api-python-client > /tmp/pip.log 2>&1
+          playwright install chromium > /tmp/pw.log 2>&1
+
+      - name: Prepare isolated shared env
+        env:
+          DOTENV_B64: ${{ secrets.DOTENV_B64 }}
+        run: |
+          mkdir -p work/zero-dollar-ops
+          if [ -n "${DOTENV_B64:-}" ]; then
+            printf '%s' "$DOTENV_B64" | base64 -d > work/zero-dollar-ops/.env
+          fi
+
+      - name: Run Both-Ways, Proven-Red, Marketing Cycle, Short Render & 6-Gate Proof
+        id: run_loop
+        working-directory: work/video-studio-hq
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GMAIL_APP_PASSWORD_DAILYTECH: ${{ secrets.GMAIL_APP_PASSWORD_DAILYTECH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SEND_LIVE_INPUT: ${{ github.event.inputs.send_live }}
+        run: |
+          python marketing/tests/test_both_ways.py > /tmp/bw.log 2>&1 || { echo "FAIL_STAGE=both-ways" >> "$GITHUB_ENV"; tail -n 30 /tmp/bw.log; exit 1; }
+          echo "Both-ways tests: PASS"
+
+          python marketing/tests/test_mutations_proven_red.py > /tmp/mut.log 2>&1 || { echo "FAIL_STAGE=proven-red" >> "$GITHUB_ENV"; tail -n 30 /tmp/mut.log; exit 1; }
+          echo "Proven-Red 9/9 mutations: PASS"
+
+          MODE_FLAGS="--dry-run"
+          if [ "${SEND_LIVE_INPUT:-true}" = "true" ] && [ -n "${GMAIL_APP_PASSWORD_DAILYTECH:-}" ]; then
+            MODE_FLAGS="--send-live --confirm-live"
+          fi
+
+          python marketing/run_marketing_cycle.py ${MODE_FLAGS} > /tmp/cycle.log 2>&1 || { echo "FAIL_STAGE=marketing-cycle" >> "$GITHUB_ENV"; tail -n 30 /tmp/cycle.log; exit 1; }
+          echo "Marketing cycle (${MODE_FLAGS}): PASS"
+
+          python marketing/produce_shorts.py --limit 1 > /tmp/shorts.log 2>&1 || { echo "FAIL_STAGE=produce-shorts" >> "$GITHUB_ENV"; tail -n 30 /tmp/shorts.log; exit 1; }
+          echo "Teardown Short render: PASS"
+
+          python marketing/verify_marketing_team.py > /tmp/verify.log 2>&1 || { echo "FAIL_STAGE=verify-6-gates" >> "$GITHUB_ENV"; tail -n 40 /tmp/verify.log; exit 1; }
+          echo "6-Gate Pre-Deploy Proof Harness: PASS"
+
+      - name: Sync marketing state back to private repo
+        if: always() && steps.checkout_hq.outcome == 'success'
+        working-directory: work/video-studio-hq
+        run: |
+          git config user.name "Cloud Runner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add marketing/data/ marketing/public/ > /dev/null 2>&1 || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cloud): sync marketing state [skip ci]" > /tmp/git.log 2>&1
+            git pull --rebase --autostash origin main >> /tmp/git.log 2>&1 || true
+            git push >> /tmp/git.log 2>&1
+            echo "Marketing state synced"
+          else
+            echo "No state changes"
+          fi
+
+      - name: Open deduplicated Auto-Fix issue on failure
+        if: failure()
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+          FAIL_STAGE: ${{ env.FAIL_STAGE }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          pat = os.environ.get("PRIVATE_REPO_PAT", "")
+          stage = os.environ.get("FAIL_STAGE", "unknown")
+          run_url = os.environ.get("RUN_URL", "")
+          if not pat:
+              raise SystemExit(0)
+          repo = "jameswaldrepnolan-tech/video-studio-hq"
+          headers = {
+              "Authorization": f"Bearer {pat}",
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json",
+          }
+          try:
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues?state=open&per_page=30", headers=headers)
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  issues = json.loads(r.read().decode())
+              if any(stage in (i.get("title") or "") for i in issues):
+                  raise SystemExit(0)
+          except Exception:
+              pass
+          body = {
+              "title": f"[Auto-Fix] Marketing cloud loop failed at {stage}",
+              "body": f"Automated marketing loop failure.\n\n- **Stage:** `{stage}`\n- **Run:** {run_url}",
+          }
+          req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues", data=json.dumps(body).encode(), headers=headers)
+          try:
+              urllib.request.urlopen(req, timeout=15)
+          except Exception:
+              pass
+          PY
