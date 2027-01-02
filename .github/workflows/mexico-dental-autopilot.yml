@@ -12,7 +12,7 @@ concurrency:
 jobs:
   autopilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout private mexico-dental-engine
         id: checkout_engine
@@ -34,16 +34,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright & yt-dlp
         run: |
-          pip install --quiet playwright
+          pip install --quiet playwright yt-dlp
           playwright install chromium
 
-      - name: Run unit tests
+      - name: Run full unit tests
         working-directory: work
         run: python -m unittest discover -s tests -v
 
-      - name: Run auto-discover, demo publish, inbox scan & email outreach
+      - name: Run 6-Agent Marketing Autopilot (Clinics + Creators + Community + Discovery)
         id: run_engine
         working-directory: work
         env:
@@ -53,12 +53,27 @@ jobs:
           PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
         run: python scripts/autopilot_engine.py --ignore-hours
 
+      - name: Refill YouTube dental creator pool if low
+        working-directory: work
+        continue-on-error: true
+        run: |
+          UNSENT=$(python -c "import json; d=json.load(open('data/dental_creators.json', encoding='utf-8-sig')); sl=json.load(open('outbox/sent_log.json', encoding='utf-8-sig')); sent={str(x.get('email') or '').lower() for x in sl if x.get('status')=='sent'}; cs=d.get('creators',[]) if isinstance(d,dict) else d; print(sum(1 for c in cs if '@' in str(c.get('publicEmailInVideo') or '') and str(c.get('publicEmailInVideo') or '').lower() not in sent))")
+          echo "Unsent creator emails: ${UNSENT}"
+          if [ "${UNSENT}" -lt 5 ]; then
+            python scripts/dental_creator_finder.py --max-results 40
+            python scripts/build_action_board.py
+          fi
+
       - name: Auto-submit no-email clinic contact forms (skips CAPTCHAs)
         working-directory: work
         continue-on-error: true
         run: python scripts/auto_submit_forms.py --max-forms 5
 
-      - name: Push new clinic demos to GitHub Pages
+      - name: Run 6-Gate Pre-Deploy Proof Harness
+        working-directory: work
+        run: python scripts/verify_marketing_team.py --pre-push --ci
+
+      - name: Push new clinic demos & SEO hub to GitHub Pages
         if: always() && steps.checkout_demos.outcome == 'success'
         working-directory: work/demos
         run: |
@@ -66,9 +81,9 @@ jobs:
           git config user.email "bot@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore(cloud): auto-publish verified clinic demos"
-            git pull --rebase --autostash origin main || true
-            git push || true
+            git commit -m "chore(cloud): auto-publish verified clinic demos & SEO hub"
+            git pull --rebase --autostash origin main
+            git push
           fi
 
       - name: Sync state back to private mexico-dental-engine
@@ -79,9 +94,9 @@ jobs:
           git config user.email "bot@users.noreply.github.com"
           git add data/ outbox/ logs/ 2>/dev/null || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore(cloud): sync Mexico dental autopilot state [skip ci]"
-            git pull --rebase --autostash origin main || true
-            git push || true
+            git commit -m "chore(cloud): sync Mexico dental 6-agent state [skip ci]"
+            git pull --rebase --autostash origin main
+            git push
           fi
 
       - name: Silent auto-fix issue on failure (never spams Neegy)
